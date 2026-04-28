@@ -78,8 +78,7 @@ class Shift {
       clockOut: json['clock_out'] != null
           ? DateTime.parse(json['clock_out'].toString())
           : null,
-      date: json['date']?.toString() ??
-          (json['shift_start_time']?.toString().split('T').first),
+      date: json['date'] as String?,
       shiftType: json['shift_type']?.toString(),
       client: () {
         final clientData = json['client'] ?? json['client_final'];
@@ -115,12 +114,17 @@ class Shift {
     );
   }
 
+  String? get _derivedDate {
+    if (shiftStartTime == null || shiftStartTime!.length < 10) return date;
+    return shiftStartTime!.substring(0, 10);
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'shift_id': shiftId,
       'client_id': clientId,
       'emp_id': empId,
-      'date': date,
+      'date': _derivedDate,
       'shift_start_time': shiftStartTime,
       'shift_end_time': shiftEndTime,
       'task_id': taskId,
