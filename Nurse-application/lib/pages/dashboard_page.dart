@@ -18,6 +18,7 @@ import '../services/shift_offer_helper.dart';
 import 'shift_offers_page.dart';
 import '../widgets/custom_loading_screen.dart';
 import '../constants/tables.dart';
+import '../services/auth_service.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
@@ -86,18 +87,13 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<void> _signOut() async {
     try {
-      // ✅ Step 1: Clear local session
-      await SessionManager.clearSession();
+      // ✅ Step 1: Call AuthService logout
+      await AuthService.logout();
 
       // ✅ Step 2: Dispose shift offer system
       disposeShiftOfferSystem();
 
-      // ✅ Step 3: Optional Supabase logout (won't hurt)
-      try {
-        await supabase.auth.signOut(scope: SignOutScope.global);
-      } catch (_) {}
-
-      // ✅ Step 4: Navigate to login
+      // ✅ Step 3: Navigate to login
       if (mounted) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (context) => const LoginPage()),

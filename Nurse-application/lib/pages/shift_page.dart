@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../main.dart';
 import '../models/employee.dart';
 import '../models/shift.dart';
@@ -215,8 +216,44 @@ class _ShiftPageState extends State<ShiftPage> {
     if (s == 'offered') return 'offered';
     if (s == 'accepted') return 'accepted';
     if (s == 'assigned') return 'assigned';
-    if (s.contains('cancel')) return 'cancelled';
     return s;
+  }
+
+  // ─── Robust Sort Helper ──────────────────────────────────────────────────
+  // Parses date and time string to ensure proper chronological order.
+  int _compareShifts(Shift a, Shift b, {bool descending = false}) {
+    // 1. Date comparison
+    final da = _parseDateLocal(a.date) ?? DateTime(9999, 12, 31);
+    final db = _parseDateLocal(b.date) ?? DateTime(9999, 12, 31);
+    int cmp = da.compareTo(db);
+    if (cmp != 0) return descending ? -cmp : cmp;
+
+    // 2. Time comparison
+    final ta = _parseTimeMinutes(a.shiftStartTime);
+    final tb = _parseTimeMinutes(b.shiftStartTime);
+    cmp = ta.compareTo(tb);
+    return descending ? -cmp : cmp;
+  }
+
+  int _parseTimeMinutes(String? timeStr) {
+    if (timeStr == null || timeStr.isEmpty) return 9999; // Sort empty times to end
+    
+    // Attempt parsing via common formats
+    final formats = ['h:mm a', 'hh:mm a', 'HH:mm:ss', 'HH:mm'];
+    for (final f in formats) {
+      try {
+        final p = DateFormat(f).parse(timeStr);
+        return p.hour * 60 + p.minute;
+      } catch (_) {}
+    }
+    
+    // ISO8601 fallback
+    try {
+      final dt = DateTime.parse(timeStr);
+      return dt.hour * 60 + dt.minute;
+    } catch (_) {}
+
+    return 9999;
   }
 
   void _applyFilters() {
@@ -245,8 +282,7 @@ class _ShiftPageState extends State<ShiftPage> {
       final remaining = _allShifts.where((shift) {
         if (shift.shiftId == _activeShiftId) return false;
 
-        // ✅ Logic: Dashboard shows all shift types
-        // if (!shift.isStandalone && !shift.isBlock) return false;
+        if (shift.isStandalone) return false;
 
         final shiftDate = _parseDateLocal(shift.date);
         if (shiftDate == null) return false;
@@ -264,25 +300,17 @@ class _ShiftPageState extends State<ShiftPage> {
 
         return matchesDate && matchesStatus;
       }).toList()
-        ..sort((a, b) {
-          final da = _parseDateLocal(a.date) ?? DateTime(9999);
-          final db = _parseDateLocal(b.date) ?? DateTime(9999);
-          final cmp = da.compareTo(db);
-          if (cmp != 0) return cmp;
-          return (a.shiftStartTime ?? '').compareTo(b.shiftStartTime ?? '');
-        });
+        ..sort((a, b) => _compareShifts(a, b));
 
       filtered = [
-        if (activeShift != null &&
-            (activeShift.isStandalone || activeShift.isBlock))
+        if (activeShift != null && activeShift.isBlock)
           activeShift,
         ...remaining
       ];
     } else {
       // ALL OTHER TABS
       filtered = _allShifts.where((shift) {
-        // ✅ Core Logic: Show all shift types on Dashboard
-        // if (!shift.isStandalone && !shift.isBlockChild && !shift.isBlock) return false;
+        if (shift.isStandalone) return false;
 
         final shiftDate = _parseDateLocal(shift.date);
         if (shiftDate == null) return false;
@@ -320,13 +348,11 @@ class _ShiftPageState extends State<ShiftPage> {
         return matchesDate && matchesStatus;
       }).toList();
 
-      // Sort Completed: newest first
+      // 3. SORTING
       if (_selectedDateFilter == 'Completed') {
-        filtered.sort((a, b) {
-          final da = _parseDateLocal(a.date) ?? DateTime(0);
-          final db = _parseDateLocal(b.date) ?? DateTime(0);
-          return db.compareTo(da);
-        });
+        filtered.sort((a, b) => _compareShifts(a, b, descending: true));
+      } else {
+        filtered.sort((a, b) => _compareShifts(a, b));
       }
     }
 
@@ -788,6 +814,10 @@ class _ShiftPageState extends State<ShiftPage> {
                     _buildDetailItem('Service Type', shift.clientServiceType ?? 'N/A'),
                     const SizedBox(height: 24),
                     _buildDetailItem('Skills Required', shift.skills ?? 'None specified'),
+                    if (shift.notes?.isNotEmpty ?? false) ...[
+                      const SizedBox(height: 24),
+                      _buildDetailItem('Notes', shift.notes!),
+                    ],
                     if (shift.shiftProgressNote?.isNotEmpty ?? false) ...[
                       const SizedBox(height: 24),
                       _buildDetailItem('Progress Note', shift.shiftProgressNote!),

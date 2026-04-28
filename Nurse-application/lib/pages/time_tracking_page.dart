@@ -33,11 +33,31 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   Timer? _locationTimer;
   StreamSubscription<Position>? _positionSubscription;
 
-  // Clock-in/out state
-  bool _isClockedIn = false;
-  String? _currentPlaceName;
-  String? _currentLogId;
-  DateTime? _clockInTimeUtc;
+  // New Multi-Shift state model
+  Shift? _activeParentShift;
+  Shift? _activeChildShift;
+  Shift? _activeStandaloneShift;
+
+  String? _parentLogId;
+  String? _childLogId;
+  String? _standaloneLogId;
+
+  DateTime? _parentClockInUtc;
+  DateTime? _childClockInUtc;
+  DateTime? _standaloneClockInUtc;
+
+  // Computed state
+  bool get _isParentClockedIn =>
+      _activeParentShift != null && _parentLogId != null;
+
+  bool get _isChildClockedIn =>
+      _activeChildShift != null && _childLogId != null;
+
+  bool get _isStandaloneClockedIn =>
+      _activeStandaloneShift != null && _standaloneLogId != null;
+
+  bool get _isClockedIn =>
+      _isParentClockedIn || _isChildClockedIn || _isStandaloneClockedIn;
 
   // Map state
   GoogleMapController? _mapController;
@@ -46,8 +66,9 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   final Set<Polyline> _polylines = {};
   bool _hasCenteredOnUser = false;
 
-  // Active shift and client state (Authoritative Source of Truth)
-  Shift? _activeShift;
+  // Authoritative shift state for the UI components
+  Shift? get _activeShift =>
+      _activeChildShift ?? _activeStandaloneShift ?? _activeParentShift;
   Client? _activeClient;
   bool _loadingActiveShift = false;
   List<Shift> _todayShifts = []; // New list for today's shifts
@@ -72,6 +93,8 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   int? _subscribedShiftId; // NEW: To prevent redundant streams loop
   final TextEditingController _progressNoteController = TextEditingController();
   bool _isSavingNote = false;
+  DateTime? _lastManualClockInAt;
+  int _outsideGeofenceCount = 0;
 
   // Assisted-Living locations with 50m geofence
   static const Map<String, LatLng> _locations = {
@@ -109,88 +132,60 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
       final empId = await SessionManager.getEmpId();
       if (empId == null) return;
 
-      final activeShiftData = await supabase
-          .from('shift')
-          .select('''
-*,
-client:client_final!fk_shift_client(
-  *,
-  care_plans(
-    *,
-    care_plan_tasks(*)
-  )
-)
-''')
-          .eq('emp_id', empId)
-          .not('clock_in', 'is', null)
-          .filter('clock_out', 'is', null)
-          .order('clock_in', ascending: false)
-          .limit(1)
-          .maybeSingle();
+      // Fetch all open time logs for this employee
+      final logsResponse = await supabase.from('time_logs').select('''
+            *,
+            shift:shift(*)
+          ''').eq('emp_id', empId).filter('clock_out_time', 'is', null);
 
-      print('Shift Data Response: ${jsonEncode(activeShiftData)}');
+      if (logsResponse.isEmpty) return;
 
-      if (activeShiftData != null && mounted) {
-        final shift = Shift.fromJson(activeShiftData);
+      final List<Map<String, dynamic>> logs =
+          List<Map<String, dynamic>>.from(logsResponse);
 
-        // 2. Find corresponding time_log to restore _currentLogId for clock-out
-        final logResponse = await supabase
-            .from('time_logs')
-            .select('id, clock_in_time')
-            .eq('emp_id', empId)
-            .eq('shift_id', shift.shiftId)
-            .filter('clock_out_time', 'is', null)
-            .maybeSingle();
+      for (final log in logs) {
+        if (log['shift'] == null) continue;
+
+        final shiftData = Map<String, dynamic>.from(log['shift']);
+
+        // Fetch full client details for the shift if needed
+        if (shiftData['client_id'] != null) {
+          final clientResponse = await supabase.from('client_final').select('''
+                *,
+                care_plans!care_plans_client_id_fkey(
+                  *,
+                  care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
+                )
+              ''').eq('id', shiftData['client_id']).maybeSingle();
+          if (clientResponse != null) {
+            shiftData['client'] = clientResponse;
+          }
+        }
+
+        final shift = Shift.fromJson(shiftData);
+        final logId = log['id'].toString();
+        final clockInUtc = DateTime.parse(log['clock_in_time']);
 
         setState(() {
-          _activeShift = shift;
-          _isClockedIn = true;
-          _clockInTimeUtc = shift.clockIn;
-          if (logResponse != null) {
-            _currentLogId = logResponse['id'].toString();
-            _clockInTimeUtc = DateTime.parse(logResponse['clock_in_time']);
+          if (shift.isStandalone) {
+            _activeStandaloneShift = shift;
+            _standaloneLogId = logId;
+            _standaloneClockInUtc = clockInUtc;
+          } else if (shift.isBlockChild) {
+            _activeChildShift = shift;
+            _childLogId = logId;
+            _childClockInUtc = clockInUtc;
+          } else if (shift.isBlock) {
+            _activeParentShift = shift;
+            _parentLogId = logId;
+            _parentClockInUtc = clockInUtc;
           }
         });
-
-        await _loadClientAndTasksForActiveShift();
-        _currentPlaceName = _activeClient?.fullName ?? 'Work Location';
-        debugPrint('Restored active shift ${shift.shiftId} (Log: $_currentLogId)');
-      } else {
-        // Fallback: Check time_logs if shift table didn't have the explicit clock_in/out
-        final response = await supabase
-            .from('time_logs')
-            .select('''
-*,
-shift(
-  *,
-  client:client_final!fk_shift_client(
-    *,
-    care_plans(
-      *,
-      care_plan_tasks(*)
-    )
-  )
-)
-''')
-            .eq('emp_id', empId)
-            .filter('clock_out_time', 'is', null)
-            .maybeSingle();
-
-        if (response != null && mounted) {
-          final log = response;
-          setState(() {
-            _isClockedIn = true;
-            _currentLogId = log['id'].toString();
-            _clockInTimeUtc = DateTime.parse(log['clock_in_time']);
-            if (log['shift'] != null) {
-              _activeShift = Shift.fromJson(log['shift']);
-            }
-          });
-          await _loadClientAndTasksForActiveShift();
-          _currentPlaceName = _activeClient?.fullName ?? 'Work Location';
-          debugPrint('Restored session via time_logs: ${_activeShift?.shiftId}');
-        }
       }
+
+      await _loadClientAndTasksForActiveShift();
+      debugPrint(
+          'Restored active sessions: Parent=${_activeParentShift?.shiftId}, Child=${_activeChildShift?.shiftId}, Standalone=${_activeStandaloneShift?.shiftId}');
     } catch (e) {
       debugPrint('Restore session error: $e');
     }
@@ -212,7 +207,7 @@ shift(
     try {
       final now = DateTime.now();
       final todayStr = now.toIso8601String().substring(0, 10);
-      
+
       // BROAD FETCH: match all across time to ensure timezone safety
       // Using explicit alias 'client:client_final!fk_shift_client(*)' to match Shift model expectations
       final response = await supabase
@@ -221,43 +216,50 @@ shift(
 *,
 client:client_final!fk_shift_client(
   *,
-  care_plans(
+  care_plans!care_plans_client_id_fkey(
     *,
-    care_plan_tasks(*)
+    care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
   )
 )
 ''')
           .eq('emp_id', empId)
           .eq('date', todayStr)
-          .or('shift_mode.eq.individual,parent_block_id.not.is.null');
+          .filter('shift_status', 'in',
+              '("Scheduled","Assigned","Clocked in","Clocked out","active","in_progress")');
+
+      debugPrint("========== RAW TODAY SHIFTS RESPONSE ==========");
+      debugPrint(jsonEncode(response));
 
       print('Today Shifts Response: ${jsonEncode(response)}');
 
-      debugPrint('📅 Found ${response.length} shift(s) for emp $empId today ($todayStr)');
+      debugPrint(
+          '📅 Found ${response.length} shift(s) for emp $empId today ($todayStr)');
 
       if (response.isEmpty) {
         return [];
       }
 
-      final allShifts = (response as List)
-          .map((s) => Shift.fromJson(s))
-          .toList();
+      final allShifts =
+          (response as List).map((s) => Shift.fromJson(s)).toList();
 
       // Use LOCAL date string filtering to identify today's assignments
       final todayShifts = allShifts.where((s) {
         final rawDate = s.date ?? '';
         if (rawDate.isEmpty) return false;
-        
+
         // Match string-wise (YYYY-MM-DD vs YYYY-MM-DD)
-        final shiftDateStr = rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate;
+        final shiftDateStr =
+            rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate;
         final isMatch = shiftDateStr == todayStr;
-        
-        debugPrint('🔍 Shift ${s.shiftId} | DB Date: "$rawDate" (Short: $shiftDateStr) | Today: $todayStr | Match: $isMatch');
-        
+
+        debugPrint(
+            '🔍 Shift ${s.shiftId} | DB Date: "$rawDate" (Short: $shiftDateStr) | Today: $todayStr | Match: $isMatch');
+
         return isMatch;
       }).toList();
 
-      debugPrint('✅ Filtered to ${todayShifts.length} shift(s) for TODAY across ${allShifts.length} total shifts');
+      debugPrint(
+          '✅ Filtered to ${todayShifts.length} shift(s) for TODAY across ${allShifts.length} total shifts');
       return todayShifts;
     } catch (e) {
       debugPrint('❌ Error fetching shifts in TimeTrackingPage: $e');
@@ -267,6 +269,9 @@ client:client_final!fk_shift_client(
 
   Future<void> _loadActiveShift() async {
     if (_loadingActiveShift) return;
+
+    // Ensure our multi-shift state is up-to-date with reality first
+    await _checkActiveClockInStatus();
 
     setState(() {
       _loadingActiveShift = true;
@@ -299,50 +304,68 @@ client:client_final!fk_shift_client(
         debugPrint('⚠️ get_active_shift RPC failed (non-fatal): $rpcErr');
       }
 
-      // 2. If scheduleId is passed, use that as the target instead of all today's shifts
-      Shift? targetShift;
-      if (widget.scheduleId != null) {
-          final sResp = await supabase.from('shift').select('''
-*,
-client:client_final!fk_shift_client(
-  *,
-  care_plans(
-    *,
-    care_plan_tasks(*)
-  )
-)
-''').eq('shift_id', widget.scheduleId!).maybeSingle();
-          
-          print('Target Shift Response: ${jsonEncode(sResp)}');
-          
-          if (sResp != null) {
-              targetShift = Shift.fromJson(sResp);
+      // 2. Load all shifts for today (always)
+      _todayShifts = await fetchTodayShifts(empId);
+
+      // 3. Handle specific schedule selection if passed
+      if (widget.scheduleId != null && _activeShift == null) {
+        final targetId = int.tryParse(widget.scheduleId!);
+        if (targetId != null) {
+          Shift? selected;
+          for (final s in _todayShifts) {
+            if (s.shiftId == targetId) {
+              selected = s;
+              break;
+            }
           }
-      }
-      
-      Shift? currentlyClockedInShift;
-      if (activeRpcShift != null) {
-        final st =
-            activeRpcShift.shiftStatus?.toLowerCase().replaceAll(' ', '_');
-        if (st == 'clocked_in' || st == 'active' || st == 'in_progress') {
-          currentlyClockedInShift = activeRpcShift;
+
+          if (selected != null) {
+            if (selected.isStandalone) {
+              _activeStandaloneShift = selected;
+            } else if (selected.isBlock && !selected.isBlockChild) {
+              _activeParentShift = selected;
+            } else if (selected.isBlockChild) {
+              _activeChildShift =
+                  null; // Do NOT pre-select child; must clock into parent first
+              // Also find its parent in the full list
+              for (final s in _todayShifts) {
+                if (s.shiftId == selected.parentBlockId) {
+                  _activeParentShift = s;
+                  break;
+                }
+              }
+            }
+          }
         }
       }
 
-      if (currentlyClockedInShift != null) {
-        _todayShifts = [currentlyClockedInShift];
-        _activeShift = currentlyClockedInShift;
-        _isClockedIn = true;
-      } else {
-        if (targetShift != null) {
-           _todayShifts = [targetShift];
-           _activeShift = targetShift;
-        } else {
-           _activeShift = null;
-           _todayShifts = [];
+      debugPrint("========== TODAY SHIFTS ==========");
+      for (final s in _todayShifts) {
+        debugPrint("id=${s.shiftId} "
+            "parent=${s.parentBlockId} "
+            "client=${s.clientId} "
+            "mode=${s.shiftMode} "
+            "isBlock=${s.isBlock} "
+            "isChild=${s.isBlockChild} "
+            "isStandalone=${s.isStandalone}");
+      }
+
+      debugPrint("========== ACTIVE STATE ==========");
+      debugPrint("parent=${_activeParentShift?.shiftId}");
+      debugPrint("child=${_activeChildShift?.shiftId}");
+      debugPrint("standalone=${_activeStandaloneShift?.shiftId}");
+      debugPrint("resolvedActive=${_activeShift?.shiftId}");
+
+      // 4. Default top-level selection if none active
+      if (_activeShift == null && _todayShifts.isNotEmpty) {
+        final topLevelShifts =
+            _todayShifts.where((s) => (s.isBlock && !s.isBlockChild)).toList();
+
+        if (topLevelShifts.isNotEmpty) {
+          _activeParentShift = topLevelShifts.first;
         }
       }
-      
+
       // Update UI immediately while secondary data (clients/tasks) loads
       if (mounted) {
         setState(() {});
@@ -374,40 +397,40 @@ client:client_final!fk_shift_client(
       if (client == null && shift.clientId != null) {
         final clientResponse = await supabase
             .from(Tables.client)
-            .select('*')
+            .select('''
+*,
+care_plans!care_plans_client_id_fkey(
+  *,
+  care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
+)
+''')
             .eq('id', shift.clientId!) // Match client_final.id
-            .limit(1);
-        if (clientResponse.isNotEmpty) {
-          client = Client.fromJson(clientResponse.first);
+            .maybeSingle();
+        if (clientResponse != null) {
+          client = Client.fromJson(clientResponse);
         }
       }
 
-      if (client != null && client.latitude != null && client.longitude != null) {
+      if (client != null &&
+          client.latitude != null &&
+          client.longitude != null) {
         _setupMapMarkersAndCircles();
       }
 
       setState(() {
         _activeClient = client;
         _loadingActiveShift = false;
-        
+
         // Verification Prints
         final List<CarePlan>? plans = _activeClient?.carePlans;
         print("CarePlans: ${plans?.length ?? 0}");
         if (plans != null && plans.isNotEmpty) {
-           print("Tasks: ${plans[0].tasks.length}");
+          print("Tasks: ${plans[0].tasks.length}");
         } else {
-           print("Tasks: 0");
+          print("Tasks: 0");
         }
-        
-        final status = shift.shiftStatus?.toLowerCase().replaceAll(' ', '_');
-        if (status == 'clocked_in' ||
-            status == 'active' ||
-            status == 'in_progress') {
-          _isClockedIn = true;
-          if (shift.clockIn != null && _clockInTimeUtc == null) {
-            _clockInTimeUtc = shift.clockIn;
-          }
-        }
+
+        // Status is handled by _checkActiveClockInStatus() which is called on refresh/restore
       });
       _setupMapMarkersAndCircles();
 
@@ -417,10 +440,14 @@ client:client_final!fk_shift_client(
         _checkGeofenceEntry(_currentPosition!);
       }
 
+      // Initial task load
+      _loadTasks();
+
       // OPTIMIZATION: Only (re)subscribe if the shift has actually changed
       if (_subscribedShiftId != shift.shiftId) {
-        debugPrint('🔗 Initializing Realtime Subscriptions for shift ${shift.shiftId}');
-        
+        debugPrint(
+            '🔗 Initializing Realtime Subscriptions for shift ${shift.shiftId}');
+
         // Listen for task changes in real-time (Dynamic Task Updates)
         _tasksRealtimeSubscription?.cancel();
         _tasksRealtimeSubscription = supabase
@@ -436,13 +463,14 @@ client:client_final!fk_shift_client(
             .stream(primaryKey: ['shift_id'])
             .eq('shift_id', shift.shiftId)
             .listen((data) {
-          // If we are already loading, ignore stream updates to prevent recursive loops
-          if (_loadingActiveShift) return;
-          
-          debugPrint('🔄 Shift update received from Realtime Stream for ${shift.shiftId}');
-          _loadActiveShift();
-        });
-        
+              // If we are already loading, ignore stream updates to prevent recursive loops
+              if (_loadingActiveShift) return;
+
+              debugPrint(
+                  '🔄 Shift update received from Realtime Stream for ${shift.shiftId}');
+              _loadActiveShift();
+            });
+
         _subscribedShiftId = shift.shiftId;
       }
     } catch (e) {
@@ -459,6 +487,15 @@ client:client_final!fk_shift_client(
 
     // If permission is denied, request it
     if (permission == LocationPermission.denied) {
+      // Show custom disclosure BEFORE system popup
+      final userAcceptedDisclosure = await _showLocationDisclosureDialog();
+      if (!userAcceptedDisclosure) {
+        debugPrint('❌ User rejected location disclosure');
+        _showSnackBar('Location access is required to use this feature.',
+            isError: true);
+        return;
+      }
+
       permission = await Geolocator.requestPermission();
       debugPrint('🔐 Requested permission result: $permission');
     }
@@ -483,14 +520,86 @@ client:client_final!fk_shift_client(
     _startLocationPolling();
   }
 
-  void _startLocationPolling() {
-    // Use a continuous position stream for real-time, accurate location
+  Future<bool> _showLocationDisclosureDialog() async {
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => AlertDialog(
+            title: const Text('Location Access Required'),
+            content: const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'ZaqenCare uses your location while you use the app to:',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: 12),
+                Text('• verify clock-in / clock-out location'),
+                Text('• calculate travel logs between shifts'),
+                Text('• ensure shift compliance and geofence validation'),
+                SizedBox(height: 16),
+                Text(
+                  'Your location is collected only while using the app and is not shared with third parties.',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(context, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Color(0xFF1A73E8),
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Continue'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _startLocationPolling() async {
+    // 1. Immediate Responsiveness: Try to get last known position first
+    try {
+      final lastKnown = await Geolocator.getLastKnownPosition();
+      if (lastKnown != null && mounted && _currentPosition == null) {
+        debugPrint('📍 GPS: Using last known position');
+        setState(() {
+          _currentPosition = lastKnown;
+          _updateMapMarkers(lastKnown);
+        });
+      }
+    } catch (e) {
+      debugPrint('❌ Error fetching last known location: $e');
+    }
+
+    // 2. Start Live High-Accuracy Stream
+    _initLocationStream(LocationAccuracy.high);
+
+    // 3. Fallback: Downgrade to Medium accuracy if no fix arrives within 8s
+    Future.delayed(const Duration(seconds: 8), () {
+      if (mounted && _currentPosition == null) {
+        debugPrint(
+            '⏳ GPS: No high-accuracy fix after 8s. Falling back to medium.');
+        _initLocationStream(LocationAccuracy.medium);
+      }
+    });
+  }
+
+  void _initLocationStream(LocationAccuracy accuracy) {
+    // Cancel existing subscription if we are switching accuracy/restarting
+    _positionSubscription?.cancel();
+
     final locationSettings = AndroidSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 5, // Only fire when moved ≥5 meters
+      accuracy: accuracy,
+      distanceFilter: 5,
       intervalDuration: const Duration(seconds: 5),
-      forceLocationManager:
-          true, // Use LocationManager for more reliable updates
     );
 
     _positionSubscription = Geolocator.getPositionStream(
@@ -498,8 +607,9 @@ client:client_final!fk_shift_client(
     ).listen(
       (Position position) async {
         if (!mounted) return;
-        
-        debugPrint('📍 GPS Update: ${position.latitude}, ${position.longitude}');
+
+        debugPrint(
+            '📍 GPS Update (${accuracy.name}): ${position.latitude}, ${position.longitude}');
 
         double distanceMoved = 0.0;
         if (_currentPosition != null) {
@@ -546,30 +656,48 @@ client:client_final!fk_shift_client(
         debugPrint('❌ Location stream error: $error');
       },
     );
-    // NOTE: No redundant _updateLocation() call here — the stream fires immediately.
   }
 
   Future<void> _checkGeofenceEntry(Position position) async {
-    // 1. Check if we are inside ANY monitored location
-    String? detectedPlace;
-    double? distToPlace;
     debugPrint('🎯 Geofence Check Triggered...');
 
-    // Check dynamic client location (Active Shift)
-    if (_activeClient != null) {
-      final clientLat = _activeClient?.latitude;
-      final clientLng = _activeClient?.longitude;
+    // 0) Grace Period Check
+    final inGracePeriod = _lastManualClockInAt != null &&
+        DateTime.now().difference(_lastManualClockInAt!).inSeconds < 120;
+
+    // 1) Determine the shift we are ACTUALLY clocked into (Priority: Child > Standalone > Parent)
+    Shift? clockedInShift;
+    if (_isChildClockedIn) {
+      clockedInShift = _activeChildShift;
+    } else if (_isStandaloneClockedIn) {
+      clockedInShift = _activeStandaloneShift;
+    } else if (_isParentClockedIn) {
+      clockedInShift = _activeParentShift;
+    }
+
+    // 2) Use the selected active client for entry detection.
+    // If not clocked in, or if clocked into a parent but entering a child, _activeClient is our target.
+    final geofenceClient = _activeClient;
+
+    String? detectedPlace;
+    double? distToPlace;
+
+    // A. Check Geofence of the determined target shift's client
+    if (geofenceClient != null) {
+      final clientLat = geofenceClient.latitude;
+      final clientLng = geofenceClient.longitude;
 
       if (clientLat != null && clientLng != null) {
         final dist = _calculateDistance(
             position.latitude, position.longitude, clientLat, clientLng);
 
-        debugPrint('📏 Distance to ${_activeClient!.fullName}: ${dist.toStringAsFixed(1)}m');
+        debugPrint(
+            '📏 Distance to ${geofenceClient.fullName}: ${dist.toStringAsFixed(1)}m');
         if (dist <= _geofenceRadius) {
-          detectedPlace = _activeClient!.fullName;
+          detectedPlace = geofenceClient.fullName;
           distToPlace = dist;
           debugPrint(
-              '🎯 Match found: ${_activeClient!.fullName} (Shift Client)');
+              '🎯 Match found: ${geofenceClient.fullName} (Target Client)');
         }
       }
     }
@@ -596,47 +724,67 @@ client:client_final!fk_shift_client(
       }
     }
 
-    // 2. Logic Control
+    // 3. Logic Control
     if (detectedPlace != null) {
       // ✅ INSIDE A GEOFENCE
       if (!_isClockedIn) {
-        // Not clocked in? -> Auto Clock IN
-        debugPrint(
-            '📍 Entered $detectedPlace ($distToPlace m). Auto Clocking In...');
-        await _autoClockIn(detectedPlace, position);
+        // CASE 1: Not clocked in? -> Auto Clock IN (Payroll or Standalone)
+        if (inGracePeriod) {
+          debugPrint('⏳ Grace period active. Skipping auto clock-in only.');
+        } else {
+          debugPrint(
+              '📍 Entered $detectedPlace ($distToPlace m). Auto Clocking In...');
+          await _autoClockIn(detectedPlace, position);
+        }
+      } else if (_isParentClockedIn &&
+          !_isChildClockedIn &&
+          _activeChildShift != null) {
+        // CASE 2: Payroll active, entering selected child visit geofence -> Auto Clock IN to Child
+        if (inGracePeriod) {
+          debugPrint(
+              '⏳ Grace period active. Skipping child auto clock-in only.');
+        } else {
+          debugPrint(
+              '📍 Entered child visit $detectedPlace. Auto Clocking In...');
+          await _autoClockIn(detectedPlace, position);
+        }
       } else {
         // Already clocked in.
-        // Optional: switch location if they moved from Place A to Place B instantly (rare)
-        if (_currentPlaceName != detectedPlace) {
-          debugPrint(
-              '📍 Changed location from $_currentPlaceName to $detectedPlace. Updating...');
-          // For now, assume they are just "working". We could update the log, but simpler to leave as is.
-        }
+        _outsideGeofenceCount = 0; // Reset counter when verified inside
+        debugPrint('📍 Verified location: $detectedPlace. Reset exit counter.');
       }
     } else {
       // ❌ OUTSIDE ALL GEOFENCES
       if (_isClockedIn) {
         // We are clocked in, but now outside.
         // Apply a small "exit buffer" to prevent jitter (e.g. GPS drift at the edge)
-        // Check distance to the place we are supposedly clocked in at
         bool confirmedOutside = true;
-        final targetLat = _activeClient?.latitude;
-        final targetLng = _activeClient?.longitude;
+
+        // Use the client of the shift we are ACTUALLY clocked into
+        final targetLat = clockedInShift?.client?.latitude;
+        final targetLng = clockedInShift?.client?.longitude;
 
         if (targetLat != null && targetLng != null) {
           final dist = _calculateDistance(
               position.latitude, position.longitude, targetLat, targetLng);
 
-          // Buffer: Geofence Radius + 20 meters.
-          if (dist <= _geofenceRadius + 20) {
+          // Buffer: Geofence Radius + 5 meters.
+          if (dist <= _geofenceRadius + 5) {
             confirmedOutside = false;
           }
         }
 
         if (confirmedOutside && targetLat != null) {
-          debugPrint('📍 Exited $_currentPlaceName. Auto Clocking Out...');
-          _showSnackBar('📍 Exited geofence. Auto Clocking Out...');
-          await _autoClockOut(position);
+          _outsideGeofenceCount++;
+          debugPrint('📍 Outside geofence count: $_outsideGeofenceCount/2');
+
+          if (_outsideGeofenceCount >= 2) {
+            debugPrint('📍 Exit confirmed. Auto Clocking Out...');
+            _showSnackBar('📍 Exited geofence. Auto Clocking Out...');
+            await _autoClockOut(position);
+          }
+        } else {
+          _outsideGeofenceCount = 0;
         }
       }
     }
@@ -694,6 +842,7 @@ client:client_final!fk_shift_client(
       debugPrint('Error updating route: $e');
     }
   }
+
   Future<void> _launchExternalMaps() async {
     if (_activeClient == null) return;
 
@@ -778,91 +927,38 @@ client:client_final!fk_shift_client(
   final bool _permissionDenied = false;
 
   Future<void> _autoClockIn(String placeName, Position position) async {
+    _outsideGeofenceCount = 0;
     if (_permissionDenied) return;
-
-    if (_currentLogId != null) {
-      debugPrint('⚠️ Already clocked in. Skipping duplicate clock-in.');
-      return;
-    }
 
     if (_activeShift == null) {
       debugPrint('❌ Cannot clock in: active shift is NULL');
       return;
     }
 
-    if (!await SessionManager.isLoggedIn()) {
-      _showSnackBar('Please log in again.', isError: true);
+    // Guard: Prevent redundant clock-ins if the target shift is already active
+    bool alreadyClockedIn = false;
+    if (_activeShift!.isStandalone) {
+      alreadyClockedIn = _isStandaloneClockedIn;
+    } else if (_activeShift!.isBlockChild) {
+      alreadyClockedIn = _isChildClockedIn;
+    } else if (_activeShift!.isBlock) {
+      alreadyClockedIn = _isParentClockedIn;
+    }
+
+    if (alreadyClockedIn) {
+      debugPrint('ℹ️ Auto-clock-in ignored: Shift is already active.');
       return;
     }
 
-    try {
-      final nowUtc = DateTime.now().toUtc();
-      final lat = double.parse(position.latitude.toStringAsFixed(8));
-      final lng = double.parse(position.longitude.toStringAsFixed(8));
-
-      String clockInAddress =
-          '${lat.toStringAsFixed(6)}, ${lng.toStringAsFixed(6)}';
-
-      try {
-        clockInAddress =
-            await _reverseGeocode(position.latitude, position.longitude)
-                .timeout(const Duration(seconds: 3));
-      } catch (_) {}
-
-      final empId = await SessionManager.getEmpId();
-      if (empId == null) return;
-
-      final response = await supabase.from('time_logs').insert({
-        'emp_id': empId,
-        'shift_id': _activeShift?.shiftId, // VERY IMPORTANT
-        'clock_in_time': nowUtc.toIso8601String(),
-        'clock_in_latitude': lat,
-        'clock_in_longitude': lng,
-        'clock_in_address': clockInAddress,
-        'updated_at': nowUtc.toIso8601String(),
-      }).select('id');
-
-      if (response.isNotEmpty) {
-        if (_activeShift != null) {
-          // ✅ CRITICAL: Update individual employee status immediately.
-          final empId = (await SessionManager.getEmpId()) ?? _activeShift?.empId;
-          if (empId != null) {
-            await supabase.from('employee_final').update({
-              'Employee_status': 'Active'
-            }).eq('emp_id', empId);
-          }
-
-          await supabase.from('shift').update({
-            'clock_in': nowUtc.toIso8601String(),
-            'shift_status': 'Clocked in'
-          }).eq('shift_id', _activeShift!.shiftId);
-        }
-
-        setState(() {
-          _isClockedIn = true;
-          _currentPlaceName = placeName;
-          _currentLogId = response.first['id'].toString();
-          _clockInTimeUtc = nowUtc;
-          if (_activeShift != null) {
-            _activeShift = _activeShift!.copyWith(
-              shiftStatus: 'Clocked in',
-              clockIn: nowUtc,
-            );
-          }
-        });
-
-        _showSnackBar('Auto Clocked IN');
-      }
-    } catch (e) {
-      debugPrint('Clock-in error: $e');
-      _showSnackBar('Clock-in failed. Retrying...', isError: true);
-
-      await Future.delayed(const Duration(seconds: 5));
-
-      if (!_isClockedIn && _currentPosition != null) {
-        await _autoClockIn(placeName, _currentPosition!);
-      }
+    // Auto clock-in logic should prioritize standalone or child shifts
+    if (_activeShift!.isBlock && !_activeShift!.isBlockChild) {
+      // Parent blocks usually require manual start, but if geofenced, they could auto-start.
+      // However, if we follow the priority: Child > Parent.
     }
+
+    if (!await SessionManager.isLoggedIn()) return;
+
+    await _manualClockIn();
   }
 
   void _showPermissionErrorDialog() {
@@ -897,8 +993,8 @@ client:client_final!fk_shift_client(
       final nowUtc = DateTime.now().toUtc().toIso8601String();
 
       for (final task in _tasks) {
-        final finalStatus = task.shiftTaskLogStatus ??
-            (task.status ? 'done' : 'pending');
+        final finalStatus =
+            task.shiftTaskLogStatus ?? (task.status ? 'done' : 'pending');
         final isCompleted = finalStatus == 'done';
         final isTemporary = task.isLocal;
         final taskName = task.details ?? 'Task';
@@ -923,30 +1019,38 @@ client:client_final!fk_shift_client(
                 .from('shift_tasks')
                 .upsert(row, onConflict: 'shift_id, task_id');
           } else {
-             // Look for existing by name to prevent duplicates if task_id isn't provided
-             final existing = await supabase.from('shift_tasks')
+            // Look for existing by name to prevent duplicates if task_id isn't provided
+            final existing = await supabase
+                .from('shift_tasks')
                 .select('shift_task_id')
                 .eq('shift_id', shiftId)
                 .eq('task_name', taskName)
                 .maybeSingle();
-             if (existing != null) {
-                await supabase.from('shift_tasks').update(row).eq('shift_task_id', existing['shift_task_id']);
-             } else {
-                await supabase.from('shift_tasks').insert(row);
-             }
+            if (existing != null) {
+              await supabase
+                  .from('shift_tasks')
+                  .update(row)
+                  .eq('shift_task_id', existing['shift_task_id']);
+            } else {
+              await supabase.from('shift_tasks').insert(row);
+            }
           }
         } catch (dbErr) {
           // If upsert fails because of care_plan_tasks foreign key violation or other constraint
           row.remove('task_id');
-          final existing = await supabase.from('shift_tasks')
-               .select('shift_task_id')
-               .eq('shift_id', shiftId)
-               .eq('task_name', taskName)
-               .maybeSingle();           
+          final existing = await supabase
+              .from('shift_tasks')
+              .select('shift_task_id')
+              .eq('shift_id', shiftId)
+              .eq('task_name', taskName)
+              .maybeSingle();
           if (existing != null) {
-             await supabase.from('shift_tasks').update(row).eq('shift_task_id', existing['shift_task_id']);
+            await supabase
+                .from('shift_tasks')
+                .update(row)
+                .eq('shift_task_id', existing['shift_task_id']);
           } else {
-             await supabase.from('shift_tasks').insert(row);
+            await supabase.from('shift_tasks').insert(row);
           }
         }
       }
@@ -960,101 +1064,26 @@ client:client_final!fk_shift_client(
   }
 
   Future<void> _autoClockOut(Position position) async {
-    if (_currentLogId == null || _permissionDenied) return;
+    _outsideGeofenceCount = 0;
+    if (!_isClockedIn || _permissionDenied) return;
 
-    // ── TASK COMPLETION CHECK ────────────────────────────────────────────────
-    // Requirement: Don't clock out until all tasks are done or skipped.
-    if (!_allTasksCompleted) {
-      debugPrint('📍 Auto-Clock Out blocked: Tasks still pending.');
-      _showSnackBar(
-          '📍 You left the geofence but tasks are still pending. Please complete them to clock out.',
-          isError: true);
+    // Priority for auto-clock-out: Child -> Standalone -> Parent
+    if (_isChildClockedIn) {
+      if (!_allTasksCompleted) return;
+      await _manualClockOut();
       return;
     }
 
-    try {
-      final nowUtc = DateTime.now().toUtc();
-      final lat = double.parse(position.latitude.toStringAsFixed(8));
-      final lng = double.parse(position.longitude.toStringAsFixed(8));
+    if (_isStandaloneClockedIn) {
+      if (!_allTasksCompleted) return;
+      await _manualClockOut();
+      return;
+    }
 
-      // Reverse-geocode in parallel — don't block the clock-out DB write.
-      String clockOutAddress =
-          '${lat.toStringAsFixed(6)}, ${lng.toStringAsFixed(6)}';
-      try {
-        clockOutAddress =
-            await _reverseGeocode(position.latitude, position.longitude)
-                .timeout(const Duration(seconds: 3));
-      } catch (_) {
-        // Timeout or error — address stays as lat/lng fallback
-      }
-
-      final totalHours = _clockInTimeUtc != null
-          ? ((nowUtc.difference(_clockInTimeUtc!).inMinutes) / 60.0)
-          : 0.0;
-
-      final update = supabase.from('time_logs').update({
-        'clock_out_time': nowUtc.toIso8601String(),
-        'clock_out_latitude': lat,
-        'clock_out_longitude': lng,
-        'clock_out_address': clockOutAddress,
-        'total_hours': double.parse(totalHours.toStringAsFixed(2)),
-        'updated_at': nowUtc.toIso8601String(),
-      }).eq('id', _currentLogId!);
-
-      await update;
-
-      // Also update the shift table if we have an active shift
-      if (_activeShift != null) {
-        try {
-          await supabase.from('shift').update({
-            'clock_out': nowUtc.toIso8601String(),
-            'shift_status': 'Clocked out'
-          }).eq('shift_id', _activeShift!.shiftId);
-          debugPrint(
-              '✅ Updated shift table with clock_out time and completed status');
-
-          final empId = await SessionManager.getEmpId();
-          if (empId != null) {
-             await supabase.from('employee_final').update({
-               'Employee_status': 'Active'
-             }).eq('emp_id', empId);
-          }
-        } catch (e) {
-          debugPrint('⚠️ Failed to update shift table clock_out: $e');
-        }
-
-        // Persist final task outcomes to shift_tasks table
-        final empId = await SessionManager.getEmpId();
-        if (empId != null) {
-          await _finalizeShiftTasks(_activeShift!.shiftId, empId);
-        }
-      }
-
-      final placeName = _currentPlaceName ?? 'Location';
-      _showSnackBar(
-          '👋 Left $placeName. Auto Clocked OUT. (${totalHours.toStringAsFixed(2)} hrs)');
-
-      setState(() {
-        _isClockedIn = false;
-        _currentLogId = null;
-        _currentPlaceName = null;
-        _clockInTimeUtc = null;
-      });
-
-      // Refresh to load next shift after completing current one
-      _loadActiveShift();
-    } catch (e) {
-      if (e.toString().contains('42501') || e.toString().contains('policy')) {
-        _showSnackBar('⚠️ Database Permission Error (Check RLS Policies)',
-            isError: true);
-      } else if (e.toString().contains('SocketException') ||
-          e.toString().contains('host lookup')) {
-        _showSnackBar(
-            '⚠️ Internet lost during clock-out. Please check connection.',
-            isError: true);
-      } else {
-        _showSnackBar('Error clocking out: $e', isError: true);
-      }
+    if (_isParentClockedIn) {
+      // Auto close parent ONLY if no child is active
+      if (_isChildClockedIn) return;
+      await _manualClockOut();
     }
   }
 
@@ -1169,7 +1198,15 @@ client:client_final!fk_shift_client(
 
   Future<void> _loadTasks() async {
     if (_activeShift == null || _loadingTasks) {
-      if (_activeShift == null) debugPrint('❌ _loadTasks: _activeShift is null');
+      if (_activeShift == null) {
+        debugPrint('❌ _loadTasks: _activeShift is null');
+      }
+      return;
+    }
+
+    // Parent blocks don't have tasks
+    if (_activeShift!.isBlock && !_activeShift!.isBlockChild) {
+      setState(() => _tasks = []);
       return;
     }
 
@@ -1208,23 +1245,35 @@ client:client_final!fk_shift_client(
         );
       } else if (_activeShift!.clientId != null) {
         try {
-          final clientResponse = await supabase
-              .from(Tables.client)
-              .select('''
+          final clientResponse = await supabase.from(Tables.client).select('''
 *,
-care_plans(
+care_plans!care_plans_client_id_fkey(
   *,
-  care_plan_tasks(*)
+  care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
 )
-''')
-              .eq('id', _activeShift!.clientId!)
-              .maybeSingle();
-          if (clientResponse != null && clientResponse['tasks'] != null) {
-            initialTasks = Task.fromClientTasksJson(clientResponse['tasks'],
-                shiftId: _activeShift!.shiftId);
+''').eq('id', _activeShift!.clientId!).maybeSingle();
+
+          if (clientResponse != null) {
+            final tempClient = Client.fromJson(clientResponse);
+            if (tempClient.carePlans != null &&
+                tempClient.carePlans!.isNotEmpty) {
+              for (var plan in tempClient.carePlans!) {
+                for (var t in plan.tasks) {
+                  initialTasks.add(Task(
+                    taskId: t.taskId,
+                    shiftId: _activeShift!.shiftId,
+                    details: t.taskName,
+                    status: false,
+                    isFromClient: true,
+                  ));
+                }
+              }
+            } else if (clientResponse['tasks'] != null) {
+              initialTasks = Task.fromClientTasksJson(clientResponse['tasks'],
+                  shiftId: _activeShift!.shiftId);
+            }
           }
         } catch (_) {}
-
       }
 
       print("CarePlans: ${_activeClient?.carePlans?.length}");
@@ -1332,19 +1381,17 @@ care_plans(
         'status': status,
         'skip_reason':
             skipReason, // explicitly pass to ensure it clears when resuming
-        'completed_at': status == 'done'
-            ? nowUtc
-            : null,
+        'completed_at': status == 'done' ? nowUtc : null,
       }, onConflict: 'shift_id, order_index').select();
 
       debugPrint('✅ Upserted shift_task_log successfully: $response');
-      
+
       // -- ALSO sync to the new shift_tasks table (dynamically in real-time) --
       if (_tasks.length > orderIndex) {
         final taskDetails = _tasks[orderIndex].details ?? 'Task';
         final isCompleted = status == 'done';
         final isTemporary = _tasks[orderIndex].isLocal;
-        
+
         final row = <String, dynamic>{
           'shift_id': _activeShift!.shiftId,
           'task_name': taskDetails,
@@ -1356,37 +1403,47 @@ care_plans(
         };
 
         if (taskId != null && taskId > 0 && !isTemporary) {
-           row['task_id'] = taskId;
+          row['task_id'] = taskId;
         }
 
         try {
-           if (row.containsKey('task_id')) {
-             await supabase.from('shift_tasks').upsert(row, onConflict: 'shift_id, task_id');
-           } else {
-             final existing = await supabase.from('shift_tasks')
+          if (row.containsKey('task_id')) {
+            await supabase
+                .from('shift_tasks')
+                .upsert(row, onConflict: 'shift_id, task_id');
+          } else {
+            final existing = await supabase
+                .from('shift_tasks')
                 .select('shift_task_id')
                 .eq('shift_id', _activeShift!.shiftId)
                 .eq('task_name', taskDetails)
                 .maybeSingle();
-             if (existing != null) {
-                await supabase.from('shift_tasks').update(row).eq('shift_task_id', existing['shift_task_id']);
-             } else {
-                await supabase.from('shift_tasks').insert(row);
-             }
-           }
+            if (existing != null) {
+              await supabase
+                  .from('shift_tasks')
+                  .update(row)
+                  .eq('shift_task_id', existing['shift_task_id']);
+            } else {
+              await supabase.from('shift_tasks').insert(row);
+            }
+          }
         } catch (fkError) {
-           // Fallback if care_plan_tasks FK constraint fails
-           row.remove('task_id');
-           final existing = await supabase.from('shift_tasks')
-               .select('shift_task_id')
-               .eq('shift_id', _activeShift!.shiftId)
-               .eq('task_name', taskDetails)
-               .maybeSingle();           
-           if (existing != null) {
-               await supabase.from('shift_tasks').update(row).eq('shift_task_id', existing['shift_task_id']);
-           } else {
-               await supabase.from('shift_tasks').insert(row);
-           }
+          // Fallback if care_plan_tasks FK constraint fails
+          row.remove('task_id');
+          final existing = await supabase
+              .from('shift_tasks')
+              .select('shift_task_id')
+              .eq('shift_id', _activeShift!.shiftId)
+              .eq('task_name', taskDetails)
+              .maybeSingle();
+          if (existing != null) {
+            await supabase
+                .from('shift_tasks')
+                .update(row)
+                .eq('shift_task_id', existing['shift_task_id']);
+          } else {
+            await supabase.from('shift_tasks').insert(row);
+          }
         }
         debugPrint('✅ Synced dynamically to shift_tasks table.');
       }
@@ -1577,51 +1634,75 @@ care_plans(
       _tasks.every((t) => t.status || t.shiftTaskLogStatus == 'skipped');
 
   /// Whether a manual clock-in is allowed:
-  /// - A shift must be loaded for today
-  /// - Shift must not already be clocked in / active / completed
-  /// - Shift must be of a type that allows clocking (Standalone or Child)
   bool get _canManualClockIn {
     if (_activeShift == null) return false;
-    if (_isClockedIn) return false;
-    if (!_activeShift!.canClockInOut) return false; 
-    
-    final status = _activeShift!.shiftStatus?.toLowerCase().replaceAll(' ', '_') ?? '';
-    // Allow clock-in for scheduled or assigned shifts
-    return status == 'scheduled' || status == 'assigned';
+
+    // Standalone logic
+    if (_activeShift!.isStandalone) {
+      return !_isStandaloneClockedIn && !_isParentClockedIn;
+    }
+
+    // Parent Block logic
+    if (_activeShift!.isBlock && !_activeShift!.isBlockChild) {
+      return !_isParentClockedIn && !_isStandaloneClockedIn;
+    }
+
+    // Child Shift logic
+    if (_activeShift!.isBlockChild) {
+      return _isParentClockedIn && !_isChildClockedIn;
+    }
+
+    return false;
   }
 
   /// Whether a manual clock-out is allowed:
-  /// - Must be clocked in (shift active)
-  /// - All tasks must be completed
   bool get _canManualClockOut {
-    if (!_isClockedIn) return false;
-    if (_activeShift == null || !_activeShift!.canClockInOut) return false;
-    return _allTasksCompleted;
+    if (_activeShift == null) return false;
+
+    if (_activeShift!.isStandalone) return _isStandaloneClockedIn;
+    if (_activeShift!.isBlockChild) return _isChildClockedIn;
+    if (_activeShift!.isBlock && !_activeShift!.isBlockChild) {
+      // Can only clock out parent if no child is active
+      return _isParentClockedIn && !_isChildClockedIn;
+    }
+
+    return false;
   }
 
   Future<void> _manualClockIn() async {
-    if (_activeShift == null || _manualClockingIn) return;
+    _outsideGeofenceCount = 0;
+    final shiftToClock = _activeShift;
+    if (shiftToClock == null || _manualClockingIn) return;
 
     setState(() => _manualClockingIn = true);
 
     try {
       final nowUtc = DateTime.now().toUtc();
-      final empId = (await SessionManager.getEmpId()) ?? _activeShift?.empId;
+      final empId = (await SessionManager.getEmpId()) ?? shiftToClock.empId;
       if (empId == null) return;
 
-      // ✅ CRITICAL: Ensure individual employee status remains Active.
-      await supabase.from('employee_final').update({
-        'Employee_status': 'Active'
-      }).eq('emp_id', empId);
+      // Update employee status
+      await supabase
+          .from('employee_final')
+          .update({'Employee_status': 'Active'}).eq('emp_id', empId);
 
-      await supabase.from('shift').update({
-        'clock_in': nowUtc.toIso8601String(),
-        'shift_status': 'Clocked in',
-      }).eq('shift_id', _activeShift!.shiftId);
+      // Update shift table
+      if (shiftToClock.isBlockChild) {
+        debugPrint(
+            '🎯 Updating CHILD shift table for ID: ${shiftToClock.shiftId}');
+        await supabase.from('shift').update({
+          'clock_in': nowUtc.toIso8601String(),
+          'shift_status': 'Clocked in',
+        }).eq('shift_id', shiftToClock.shiftId);
+      } else {
+        await supabase.from('shift').update({
+          'clock_in': nowUtc.toIso8601String(),
+          'shift_status': 'Clocked in',
+        }).eq('shift_id', shiftToClock.shiftId);
+      }
 
       double? lat, lng;
       String clockInAddress = 'Manual Clock In';
-
       if (_currentPosition != null) {
         lat = _currentPosition!.latitude;
         lng = _currentPosition!.longitude;
@@ -1629,7 +1710,7 @@ care_plans(
 
       final logResponse = await supabase.from('time_logs').insert({
         'emp_id': empId,
-        'shift_id': _activeShift!.shiftId, // IMPORTANT
+        'shift_id': shiftToClock.shiftId,
         'clock_in_time': nowUtc.toIso8601String(),
         if (lat != null) 'clock_in_latitude': lat,
         if (lng != null) 'clock_in_longitude': lng,
@@ -1637,19 +1718,48 @@ care_plans(
         'updated_at': nowUtc.toIso8601String(),
       }).select('id');
 
-      setState(() {
-        _isClockedIn = true;
-        _clockInTimeUtc = nowUtc;
-        _currentLogId = logResponse.first['id'].toString();
-        _activeShift = _activeShift!.copyWith(
-          shiftStatus: 'Clocked in',
-          clockIn: nowUtc,
+      final logId = logResponse.first['id'].toString();
+
+      // ADDED: Travel logging (Isolated and Fail-safe)
+      if (lat != null && lng != null) {
+        await _createTravelLogForCurrentShift(
+          shiftToClock.shiftId,
+          logId,
+          lat,
+          lng,
         );
+      } else {
+        debugPrint('Travel log: Missing current coordinates, skipping');
+      }
+
+      final updatedShift = shiftToClock.copyWith(
+        shiftStatus: 'Clocked in',
+        clockIn: nowUtc,
+      );
+
+      setState(() {
+        if (shiftToClock.isStandalone) {
+          _activeStandaloneShift = updatedShift;
+          _standaloneLogId = logId;
+          _standaloneClockInUtc = nowUtc;
+        } else if (shiftToClock.isBlockChild) {
+          _activeChildShift = updatedShift;
+          _childLogId = logId;
+          _childClockInUtc = nowUtc;
+        } else if (shiftToClock.isBlock) {
+          _activeParentShift = updatedShift;
+          _parentLogId = logId;
+          _parentClockInUtc = nowUtc;
+        }
         _manualClockingIn = false;
+        _lastManualClockInAt = DateTime.now();
       });
 
-      _showSnackBar('Clocked In');
+      _showSnackBar(
+          'Clocked In: ${shiftToClock.isBlock && !shiftToClock.isBlockChild ? "Payroll Block" : "Client Visit"}');
+      _loadTasks();
     } catch (e) {
+      debugPrint('Manual Clock-in error: $e');
       _showSnackBar('Error clocking in', isError: true);
       setState(() => _manualClockingIn = false);
     }
@@ -1657,39 +1767,55 @@ care_plans(
 
   /// Manual Clock Out — triggered by the Clock Out button.
   Future<void> _manualClockOut() async {
-    if (_activeShift == null || _manualClockingOut) return;
+    _outsideGeofenceCount = 0;
+    final shiftToClock = _activeShift;
+    if (shiftToClock == null || _manualClockingOut) return;
 
-    // Double-check all tasks are done
-    if (!_allTasksCompleted) {
-      _showSnackBar('Please complete all tasks before clocking out.',
-          isError: true);
-      return;
+    // Validation
+    if (shiftToClock.isBlockChild || shiftToClock.isStandalone) {
+      if (!_allTasksCompleted) {
+        _showSnackBar('Please complete all tasks before clocking out.',
+            isError: true);
+        return;
+      }
     }
 
-    final empId = (await SessionManager.getEmpId()) ?? _activeShift?.empId;
-    if (empId != null) {
-      await supabase.from('employee_final').update({
-        'Employee_status': 'Active'
-      }).eq('emp_id', empId);
+    if (shiftToClock.isBlock && !shiftToClock.isBlockChild) {
+      if (_isChildClockedIn) {
+        _showSnackBar('Finish current client shift first', isError: true);
+        return;
+      }
     }
 
     setState(() => _manualClockingOut = true);
 
     try {
       final nowUtc = DateTime.now().toUtc();
+      final empId = (await SessionManager.getEmpId()) ?? shiftToClock.empId;
 
-      // 1. Update shift table: clock_out + status = 'Clocked out'
+      // 1. Update shift table
       await supabase.from('shift').update({
         'clock_out': nowUtc.toIso8601String(),
         'shift_status': 'Clocked out',
-      }).eq('shift_id', _activeShift!.shiftId);
+      }).eq('shift_id', shiftToClock.shiftId);
 
-      debugPrint('✅ Manual Clock Out: Updated shift ${_activeShift!.shiftId}');
+      // 2. Update time_logs
+      String? currentLogId;
+      DateTime? clockInTime;
+      if (shiftToClock.isStandalone) {
+        currentLogId = _standaloneLogId;
+        clockInTime = _standaloneClockInUtc;
+      } else if (shiftToClock.isBlockChild) {
+        currentLogId = _childLogId;
+        clockInTime = _childClockInUtc;
+      } else if (shiftToClock.isBlock) {
+        currentLogId = _parentLogId;
+        clockInTime = _parentClockInUtc;
+      }
 
-      // 2. Update time_logs entry if we have one
-      if (_currentLogId != null) {
-        final totalHours = _clockInTimeUtc != null
-            ? ((nowUtc.difference(_clockInTimeUtc!).inMinutes) / 60.0)
+      if (currentLogId != null) {
+        final totalHours = clockInTime != null
+            ? ((nowUtc.difference(clockInTime).inMinutes) / 60.0)
             : 0.0;
 
         double? lat, lng;
@@ -1711,35 +1837,182 @@ care_plans(
           'clock_out_address': clockOutAddress,
           'total_hours': double.parse(totalHours.toStringAsFixed(2)),
           'updated_at': nowUtc.toIso8601String(),
-        }).eq('id', _currentLogId!);
+        }).eq('id', currentLogId);
       }
 
-      // Persist final task outcomes to shift_tasks table
-      if (empId != null) {
-        await _finalizeShiftTasks(_activeShift!.shiftId, empId);
+      // 3. Finalize tasks
+      if (empId != null &&
+          (shiftToClock.isStandalone || shiftToClock.isBlockChild)) {
+        await _finalizeShiftTasks(shiftToClock.shiftId, empId);
       }
 
       setState(() {
-        _isClockedIn = false;
-        _clockInTimeUtc = null;
-        _currentLogId = null;
-        _currentPlaceName = null;
-        _activeShift = _activeShift!
-            .copyWith(shiftStatus: 'Clocked out', clockOut: nowUtc);
+        if (shiftToClock.isStandalone) {
+          _activeStandaloneShift = null;
+          _standaloneLogId = null;
+          _standaloneClockInUtc = null;
+        } else if (shiftToClock.isBlockChild) {
+          _activeChildShift = null;
+          _childLogId = null;
+          _childClockInUtc = null;
+        } else if (shiftToClock.isBlock) {
+          _activeParentShift = null;
+          _parentLogId = null;
+          _parentClockInUtc = null;
+        }
         _manualClockingOut = false;
       });
 
-
-
-
       _showSnackBar('✅ Clocked Out successfully');
-
-      // Refresh to load next shift
       _loadActiveShift();
     } catch (e) {
-      debugPrint('❌ Manual Clock Out Error: $e');
-      _showSnackBar('Error clocking out: $e', isError: true);
-      if (mounted) setState(() => _manualClockingOut = false);
+      debugPrint('Manual Clock Out Error: $e');
+      _showSnackBar('Error clocking out', isError: true);
+      setState(() => _manualClockingOut = false);
+    }
+  }
+
+  /// Isolated helper to log travel distance between shifts.
+  /// Triggered after successful clock-in.
+  Future<void> _createTravelLogForCurrentShift(
+    int toShiftId,
+    String toTimeLogId,
+    double endLat,
+    double endLng,
+  ) async {
+    try {
+      final empId = await SessionManager.getEmpId();
+      if (empId == null) return;
+
+      // 1. Find previous completed time_logs row for same employee
+      final prevLog = await supabase
+          .from('time_logs')
+          .select('*')
+          .eq('emp_id', empId)
+          .not('clock_out_time', 'is', null)
+          .neq('shift_id', toShiftId)
+          .order('clock_out_time', ascending: false)
+          .limit(1)
+          .maybeSingle();
+
+      if (prevLog == null) {
+        debugPrint('Travel log: No previous shift found');
+        return;
+      }
+
+      final startLat = (prevLog['clock_out_latitude'] as num?)?.toDouble();
+      final startLng = (prevLog['clock_out_longitude'] as num?)?.toDouble();
+
+      if (startLat == null || startLng == null) {
+        debugPrint('Travel log: Missing coordinates in previous shift');
+        return;
+      }
+
+      final fromShiftId = prevLog['shift_id'] as int;
+      final fromTimeLogId = prevLog['id'].toString();
+
+      // 2. Duplicate Protection: check if (from_time_log_id, to_time_log_id) already exists
+      final existing = await supabase
+          .from('travel_logs')
+          .select('id')
+          .eq('from_time_log_id', fromTimeLogId)
+          .eq('to_time_log_id', toTimeLogId)
+          .maybeSingle();
+
+      if (existing != null) {
+        debugPrint('Travel log: Duplicate travel log detected, skipping');
+        return;
+      }
+
+      // 3. Distance Calculation
+      // Calculate straight distance using local Haversine (meters -> km)
+      final straightMeters =
+          _calculateDistance(startLat, startLng, endLat, endLng);
+      final straightKm = straightMeters / 1000.0;
+
+      // Calculate route distance using existing directions service
+      final directionsService = DirectionsService();
+      final result = await directionsService.getDirections(
+        origin: LatLng(startLat, startLng),
+        destination: LatLng(endLat, endLng),
+      );
+
+      double? routeKm;
+      double? estimatedMins;
+
+      if (result != null) {
+        routeKm = _parseDistanceString(result.distance);
+        estimatedMins = _parseDurationString(result.duration);
+      }
+
+      // 4. Insert into travel_logs
+      await supabase.from('travel_logs').insert({
+        'emp_id': empId,
+        'from_shift_id': fromShiftId,
+        'to_shift_id': toShiftId,
+        'from_time_log_id': fromTimeLogId,
+        'to_time_log_id': toTimeLogId,
+        'start_lat': startLat,
+        'start_lng': startLng,
+        'end_lat': endLat,
+        'end_lng': endLng,
+        'straight_distance_km': double.parse(straightKm.toStringAsFixed(2)),
+        'route_distance_km': routeKm,
+        'estimated_minutes': estimatedMins,
+      });
+
+      debugPrint('Previous shift found: $fromShiftId');
+      debugPrint('Current shift: $toShiftId');
+      debugPrint('Travel distance: ${routeKm ?? straightKm} km');
+      debugPrint('Estimated time: ${estimatedMins ?? "N/A"} mins');
+      debugPrint('Travel log inserted successfully');
+    } catch (e) {
+      debugPrint('❌ Travel logging failed: $e');
+      // Fail-safe: do not interrupt clock-in flow
+    }
+  }
+
+  /// Helper to parse distance strings like "5.2 km" or "800 m" into km double.
+  double? _parseDistanceString(String? distance) {
+    if (distance == null) return null;
+    try {
+      final clean = distance.toLowerCase();
+      if (clean.contains('km')) {
+        return double.tryParse(clean.replaceAll('km', '').trim());
+      } else if (clean.contains('m')) {
+        final meters = double.tryParse(clean.replaceAll('m', '').trim());
+        return meters != null ? meters / 1000.0 : null;
+      }
+      return double.tryParse(clean.trim());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Helper to parse duration strings like "12 mins" or "1 hour 5 mins" into minutes double.
+  double? _parseDurationString(String? duration) {
+    if (duration == null) return null;
+    try {
+      final clean = duration.toLowerCase();
+      double totalMins = 0;
+
+      final hourMatch = RegExp(r'(\d+)\s*hour').firstMatch(clean);
+      if (hourMatch != null) {
+        totalMins += double.parse(hourMatch.group(1)!) * 60;
+      }
+
+      final minMatch = RegExp(r'(\d+)\s*min').firstMatch(clean);
+      if (minMatch != null) {
+        totalMins += double.parse(minMatch.group(1)!);
+      }
+
+      if (totalMins == 0) {
+        final numeric = clean.replaceAll(RegExp(r'[^0-9.]'), '');
+        return double.tryParse(numeric);
+      }
+      return totalMins;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1821,18 +2094,15 @@ care_plans(
       debugPrint('📤 Sending final JSON: ${jsonEncode(progressNotes)}');
 
       // 4. Update Supabase
-      await supabase
-          .from('client_final')
-          .update({'progress_notes': progressNotes})
-          .eq('id', _activeClient!.id);
+      await supabase.from('client_final').update(
+          {'progress_notes': progressNotes}).eq('id', _activeClient!.id);
 
       debugPrint('✅ Progress note updated successfully');
       _showSnackBar('Progress note saved');
       _progressNoteController.clear();
-      
+
       // Update local state if necessary (though it will be fetched next time)
       // Since we don't have a local progressNotes list displayed, clearing the text is enough.
-      
     } catch (e) {
       debugPrint('❌ Error saving progress note: $e');
       _showSnackBar('Failed to save note: $e', isError: true);
@@ -2063,7 +2333,8 @@ care_plans(
               right: 20,
               child: Center(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   decoration: BoxDecoration(
                     color: const Color(0xFF1A1A2E).withValues(alpha: 0.85),
                     borderRadius: BorderRadius.circular(30),
@@ -2091,7 +2362,7 @@ care_plans(
                       Flexible(
                         child: Text(
                           'Acquiring precise location...',
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: Colors.white,
                             fontSize: 13,
                             fontWeight: FontWeight.w500,
@@ -2154,7 +2425,8 @@ care_plans(
                               borderRadius: BorderRadius.circular(18),
                               border: Border.all(
                                 color: _isClockedIn
-                                    ? const Color(0xFF4CAF50).withValues(alpha: 0.15)
+                                    ? const Color(0xFF4CAF50)
+                                        .withValues(alpha: 0.15)
                                     : Colors.grey.shade200,
                               ),
                               boxShadow: [
@@ -2173,8 +2445,18 @@ care_plans(
                                   decoration: BoxDecoration(
                                     gradient: LinearGradient(
                                       colors: _isClockedIn
-                                          ? [const Color(0xFF4CAF50).withValues(alpha: 0.15), const Color(0xFF4CAF50).withValues(alpha: 0.05)]
-                                          : [const Color(0xFFFF9800).withValues(alpha: 0.15), const Color(0xFFFF9800).withValues(alpha: 0.05)],
+                                          ? [
+                                              const Color(0xFF4CAF50)
+                                                  .withValues(alpha: 0.15),
+                                              const Color(0xFF4CAF50)
+                                                  .withValues(alpha: 0.05)
+                                            ]
+                                          : [
+                                              const Color(0xFFFF9800)
+                                                  .withValues(alpha: 0.15),
+                                              const Color(0xFFFF9800)
+                                                  .withValues(alpha: 0.05)
+                                            ],
                                       begin: Alignment.topLeft,
                                       end: Alignment.bottomRight,
                                     ),
@@ -2193,11 +2475,14 @@ care_plans(
                                 const SizedBox(width: 14),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      if (_isClockedIn && _clockInTimeUtc != null)
+                                      if (_isClockedIn)
                                         Text(
-                                          'Since ${DateFormat('h:mm a').format(_clockInTimeUtc!.toLocal())}',
+                                          _isChildClockedIn
+                                              ? 'Working with Client'
+                                              : 'Payroll Session Active',
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey.shade500,
@@ -2215,24 +2500,28 @@ care_plans(
                                           ),
                                         ),
                                       const SizedBox(height: 3),
-                                        Text(
-                                          _isClockedIn ? 'Clocked In' : 'Clocked Out',
-                                          style: TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w700,
-                                            color: _isClockedIn
-                                                ? const Color(0xFF2E7D32)
-                                                : const Color(0xFF1A1A2E),
-                                            letterSpacing: -0.3,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                      Text(
+                                        _isClockedIn ? 'Active' : 'Clocked Out',
+                                        style: TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700,
+                                          color: _isClockedIn
+                                              ? const Color(0xFF2E7D32)
+                                              : const Color(0xFF1A1A2E),
+                                          letterSpacing: -0.3,
                                         ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ],
                                   ),
                                 ),
-                                if (_isClockedIn && _clockInTimeUtc != null)
-                                  _LiveTimer(startTime: _clockInTimeUtc!),
+                                if (_isChildClockedIn &&
+                                    _childClockInUtc != null)
+                                  _LiveTimer(startTime: _childClockInUtc!)
+                                else if (_isParentClockedIn &&
+                                    _parentClockInUtc != null)
+                                  _LiveTimer(startTime: _parentClockInUtc!),
                               ],
                             ),
                           ),
@@ -2240,61 +2529,6 @@ care_plans(
                           const SizedBox(height: 16),
 
                           // Manual Clock In / Out Buttons
-                          // Shift Selection Dropdown
-                          if (!_isClockedIn && _todayShifts.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 16),
-                              child: InputDecorator(
-                                decoration: InputDecoration(
-                                  labelText: 'Select Shift',
-                                  labelStyle: TextStyle(
-                                      color: Colors.blue.shade700,
-                                      fontWeight: FontWeight.bold),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 16, vertical: 8),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    borderSide:
-                                        BorderSide(color: Colors.grey.shade300),
-                                  ),
-                                ),
-                                child: DropdownButtonHideUnderline(
-                                  child: DropdownButton<Shift>(
-                                    isExpanded: true,
-                                    value: _todayShifts.contains(_activeShift)
-                                        ? _activeShift
-                                        : (_todayShifts.isNotEmpty
-                                            ? _todayShifts.first
-                                            : null),
-                                    items: _todayShifts.map((shift) {
-                                      return DropdownMenuItem<Shift>(
-                                        value: shift,
-                                        child: Text(
-                                          shift.formattedTimeRange,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w600),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      );
-                                    }).toList(),
-                                    onChanged: (selectedShift) {
-                                        if (selectedShift != null &&
-                                            selectedShift.shiftId !=
-                                                _activeShift?.shiftId) {
-                                          setState(() {
-                                            _activeShift = selectedShift;
-                                            _loadingActiveShift = true;
-                                          });
-                                          // Reload the client and tasks for the newly selected shift
-                                          _loadClientAndTasksForActiveShift();
-                                        }
-                                    },
-                                  ),
-                                ),
-                              ),
-                            ),
-
                           // Manual Clock In / Out Buttons
                           if (_activeShift == null &&
                               !_loadingActiveShift &&
@@ -2306,8 +2540,8 @@ care_plans(
                               decoration: BoxDecoration(
                                 color: const Color(0xFFFFF3E0),
                                 borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                    color: const Color(0xFFFFE0B2)),
+                                border:
+                                    Border.all(color: const Color(0xFFFFE0B2)),
                               ),
                               child: const Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
@@ -2319,7 +2553,7 @@ care_plans(
                                     child: Text(
                                       'No shift scheduled',
                                       textAlign: TextAlign.center,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         color: Color(0xFFE65100),
                                         fontWeight: FontWeight.w600,
                                         fontSize: 14,
@@ -2330,141 +2564,244 @@ care_plans(
                                 ],
                               ),
                             ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _canManualClockIn
-                                    ? InkWell(
-                                        onTap: _manualClockIn,
-                                        borderRadius:
-                                            BorderRadius.circular(14),
-                                        child: Container(
+                          const SizedBox(height: 14),
+                          // Unified Action Button
+                          SizedBox(
+                            width: double.infinity,
+                            child: _canManualClockIn
+                                ? ElevatedButton.icon(
+                                    onPressed: _manualClockIn,
+                                    icon: _manualClockingIn
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white),
+                                          )
+                                        : const Icon(Icons.play_arrow_rounded),
+                                    label: Text(
+                                      _activeShift?.isBlockChild == true
+                                          ? 'Start Client Visit'
+                                          : (_activeShift?.isBlock == true
+                                              ? 'Start Payroll Day'
+                                              : 'Clock In'),
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16),
+                                    ),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF1A73E8),
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 16),
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(14)),
+                                      elevation: 2,
+                                    ),
+                                  )
+                                : _canManualClockOut
+                                    ? ElevatedButton.icon(
+                                        onPressed: _manualClockOut,
+                                        icon: _manualClockingOut
+                                            ? const SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                        color: Colors.white),
+                                              )
+                                            : const Icon(Icons.stop_rounded),
+                                        label: Text(
+                                          _activeShift?.isBlockChild == true
+                                              ? 'Finish Client Visit'
+                                              : (_activeShift?.isBlock == true
+                                                  ? 'End Payroll Day'
+                                                  : 'Clock Out'),
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 16),
+                                        ),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor:
+                                              const Color(0xFFD32F2F),
+                                          foregroundColor: Colors.white,
                                           padding: const EdgeInsets.symmetric(
-                                              vertical: 14),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF1A73E8),
-                                            borderRadius:
-                                                BorderRadius.circular(14),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: const Color(0xFF1A73E8)
-                                                    .withValues(alpha: 0.3),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 3),
-                                              ),
-                                            ],
-                                          ),
-                                          alignment: Alignment.center,
-                                          child: _manualClockingIn
-                                              ? const SizedBox(
-                                                  width: 20,
-                                                  height: 20,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                    color: Colors.white,
-                                                    strokeWidth: 2,
-                                                  ),
-                                                )
-                                              : const Text(
-                                                  'Clock In',
-                                                  style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 16,
-                                                    fontWeight: FontWeight.bold,
-                                                    letterSpacing: 0.5,
-                                                  ),
-                                                ),
+                                              vertical: 16),
+                                          shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14)),
+                                          elevation: 2,
                                         ),
                                       )
                                     : Container(
                                         padding: const EdgeInsets.symmetric(
-                                            vertical: 14),
+                                            vertical: 16),
                                         decoration: BoxDecoration(
                                           color: Colors.grey.shade200,
                                           borderRadius:
                                               BorderRadius.circular(14),
                                         ),
-                                        alignment: Alignment.center,
-                                        child: Text(
-                                          'Clock In',
-                                          style: TextStyle(
-                                            color: Colors.grey.shade500,
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w600,
+                                        child: Center(
+                                          child: Text(
+                                            _isChildClockedIn
+                                                ? 'Client Visit Active'
+                                                : (_isParentClockedIn
+                                                    ? 'Payroll Session Active'
+                                                    : 'Ready to Start'),
+                                            style: TextStyle(
+                                                color: Colors.grey.shade600,
+                                                fontWeight: FontWeight.bold),
                                           ),
                                         ),
                                       ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: _canManualClockOut
-                                    ? InkWell(
-                                        onTap: _manualClockOut,
-                                        borderRadius:
-                                            BorderRadius.circular(14),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              vertical: 14),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFD32F2F),
-                                            borderRadius:
-                                                BorderRadius.circular(14),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: const Color(0xFFD32F2F)
-                                                    .withValues(alpha: 0.3),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 3),
-                                              ),
-                                            ],
-                                          ),
-                                          alignment: Alignment.center,
-                                          child: _manualClockingOut
-                                              ? const SizedBox(
-                                                  width: 20,
-                                                  height: 20,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                    color: Colors.white,
-                                                    strokeWidth: 2,
-                                                  ),
-                                                )
-                                              : const Text(
-                                                  'Clock Out',
-                                                  style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 16,
-                                                    fontWeight: FontWeight.bold,
-                                                    letterSpacing: 0.5,
-                                                  ),
-                                                ),
-                                        ),
-                                      )
-                                    : Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            vertical: 14),
-                                        decoration: BoxDecoration(
-                                          color: Colors.grey.shade100,
-                                          borderRadius:
-                                              BorderRadius.circular(14),
-                                          border: Border.all(
-                                              color: Colors.grey.shade300),
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: Text(
-                                          'Clock Out',
-                                          style: TextStyle(
-                                            color: Colors.grey.shade400,
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                            ],
                           ),
                           const SizedBox(height: 14),
 
+                          // Child Visits Section (Visible only when Parent Block is active)
+                          if (_activeParentShift != null) ...[
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.people_outline,
+                                      size: 20, color: Color(0xFF1A73E8)),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    'Client Visits In This Payroll Block',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1A1A2E),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            ..._todayShifts
+                                .where((s) =>
+                                    s.isBlockChild &&
+                                    s.parentBlockId ==
+                                        _activeParentShift?.shiftId)
+                                .map((shift) {
+                              final isSelected =
+                                  _activeChildShift?.shiftId == shift.shiftId;
+                              final liveShift =
+                                  isSelected ? _activeChildShift! : shift;
+                              final status =
+                                  liveShift.shiftStatus ?? 'Scheduled';
+
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 12),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? const Color(0xFFE3F2FD)
+                                      : Colors.white,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? const Color(0xFF1A73E8)
+                                        : Colors.grey.shade200,
+                                    width: isSelected ? 1.5 : 1,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.03),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              shift.client?.fullName ??
+                                                  'Unnamed Client',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 15,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              shift.formattedTimeRange,
+                                              style: TextStyle(
+                                                color: Colors.grey.shade600,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: Colors.grey.shade100,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                status,
+                                                style: TextStyle(
+                                                  color: Colors.grey.shade700,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      ElevatedButton(
+                                        onPressed: isSelected
+                                            ? null
+                                            : () {
+                                                if (!_isParentClockedIn) {
+                                                  _showSnackBar(
+                                                      'please start the payroll before selecting visits',
+                                                      isError: true);
+                                                  return;
+                                                }
+                                                setState(() {
+                                                  _activeChildShift = shift;
+                                                });
+                                                _loadClientAndTasksForActiveShift();
+                                              },
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor:
+                                              const Color(0xFF1A73E8),
+                                          foregroundColor: Colors.white,
+                                          elevation: 0,
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 16),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                        ),
+                                        child: Text(isSelected
+                                            ? 'Selected'
+                                            : 'Select Visit'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }),
+                            const SizedBox(height: 8),
+                          ],
+                          const SizedBox(height: 14),
 
                           // Active Shift Info Card
                           if (_loadingActiveShift)
@@ -2474,7 +2811,8 @@ care_plans(
                                   child: CircularProgressIndicator(
                                       color: Color(0xFF1A73E8))),
                             )
-                          else if (_activeShift != null)
+                          else if (_activeShift != null &&
+                              _activeChildShift != null)
                             Column(
                               children: [
                                 Container(
@@ -2482,8 +2820,8 @@ care_plans(
                                   decoration: BoxDecoration(
                                     color: Colors.white,
                                     borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(
-                                        color: Colors.grey.shade100),
+                                    border:
+                                        Border.all(color: Colors.grey.shade100),
                                     boxShadow: [
                                       BoxShadow(
                                         color: Colors.black
@@ -2521,7 +2859,10 @@ care_plans(
                                                   CrossAxisAlignment.start,
                                               children: [
                                                 Text(
-                                                  _activeClient?.fullName ?? 'Client details loading...',
+                                                  _activeClient?.fullName ??
+                                                      (_activeShift!
+                                                              .clientName ??
+                                                          'Shift Details'),
                                                   style: const TextStyle(
                                                     fontWeight: FontWeight.bold,
                                                     fontSize: 17,
@@ -2529,23 +2870,24 @@ care_plans(
                                                     letterSpacing: -0.3,
                                                   ),
                                                   maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
                                                 ),
                                                 if (_activeClient
                                                             ?.serviceType !=
                                                         null &&
-                                                    _activeClient!
-                                                        .serviceType!
+                                                    _activeClient!.serviceType!
                                                         .isNotEmpty)
                                                   Padding(
-                                                    padding: const EdgeInsets
-                                                        .only(top: 2),
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            top: 2),
                                                     child: Text(
                                                       _activeClient!
                                                           .serviceType!,
                                                       style: TextStyle(
-                                                        color: Colors.blue
-                                                            .shade700,
+                                                        color: Colors
+                                                            .blue.shade700,
                                                         fontSize: 13,
                                                         fontWeight:
                                                             FontWeight.w600,
@@ -2606,7 +2948,8 @@ care_plans(
                                           const SizedBox(width: 8),
                                           Flexible(
                                             child: Text(
-                                              _activeShift!.clockFormattedTimeRangeWithDuration,
+                                              _activeShift!
+                                                  .clockFormattedTimeRangeWithDuration,
                                               style: const TextStyle(
                                                 fontSize: 13,
                                                 color: Color(0xFF1A1A2E),
@@ -2656,8 +2999,7 @@ care_plans(
                                                 children: [
                                                   if (_currentPosition !=
                                                           null &&
-                                                      _activeClient
-                                                              ?.latitude !=
+                                                      _activeClient?.latitude !=
                                                           null &&
                                                       _activeClient
                                                               ?.longitude !=
@@ -2671,21 +3013,31 @@ care_plans(
                                                     const SizedBox(width: 8),
                                                     Flexible(
                                                       child: Text(
-                                                        _routeDistance != null && _routeDuration != null
+                                                        _routeDistance !=
+                                                                    null &&
+                                                                _routeDuration !=
+                                                                    null
                                                             ? '$_routeDistance • $_routeDuration'
                                                             : '${(_calculateDistance(
-                                                                  _currentPosition!.latitude,
-                                                                  _currentPosition!.longitude,
-                                                                  _activeClient!.latitude!,
-                                                                  _activeClient!.longitude!,
+                                                                  _currentPosition!
+                                                                      .latitude,
+                                                                  _currentPosition!
+                                                                      .longitude,
+                                                                  _activeClient!
+                                                                      .latitude!,
+                                                                  _activeClient!
+                                                                      .longitude!,
                                                                 ) / 1000).toStringAsFixed(1)} km away',
                                                         style: const TextStyle(
-                                                          color: Color(0xFF1A1A2E),
+                                                          color:
+                                                              Color(0xFF1A1A2E),
                                                           fontSize: 13,
-                                                          fontWeight: FontWeight.w600,
+                                                          fontWeight:
+                                                              FontWeight.w600,
                                                         ),
                                                         maxLines: 1,
-                                                        overflow: TextOverflow.ellipsis,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
                                                       ),
                                                     ),
                                                   ],
@@ -2732,10 +3084,10 @@ care_plans(
                                       ),
                                     ),
                                     const SizedBox(width: 10),
-                                    Expanded(
+                                    const Expanded(
                                       child: Text(
                                         'Shift Tasks',
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w700,
                                           color: Color(0xFF1A1A2E),
@@ -2848,12 +3200,12 @@ care_plans(
                                                       task.details ??
                                                           'Task ${index + 1}',
                                                       style: TextStyle(
-                                                        decoration: task
-                                                                    .status ||
-                                                                isSkipped
-                                                            ? TextDecoration
-                                                                .lineThrough
-                                                            : null,
+                                                        decoration:
+                                                            task.status ||
+                                                                    isSkipped
+                                                                ? TextDecoration
+                                                                    .lineThrough
+                                                                : null,
                                                         fontSize: 14,
                                                         fontWeight:
                                                             FontWeight.w500,
@@ -2932,34 +3284,28 @@ care_plans(
                                   controller: _progressNoteController,
                                   maxLines: 4,
                                   style: const TextStyle(
-                                      fontSize: 14,
-                                      color: Color(0xFF1A1A2E)),
+                                      fontSize: 14, color: Color(0xFF1A1A2E)),
                                   decoration: InputDecoration(
-                                    hintText:
-                                        'Enter clinical progress note...',
+                                    hintText: 'Enter clinical progress note...',
                                     hintStyle: TextStyle(
                                         fontSize: 14,
                                         color: Colors.grey.shade400),
                                     fillColor: Colors.white,
                                     filled: true,
                                     border: OutlineInputBorder(
-                                      borderRadius:
-                                          BorderRadius.circular(14),
+                                      borderRadius: BorderRadius.circular(14),
                                       borderSide: BorderSide(
                                           color: Colors.grey.shade200),
                                     ),
                                     enabledBorder: OutlineInputBorder(
-                                      borderRadius:
-                                          BorderRadius.circular(14),
+                                      borderRadius: BorderRadius.circular(14),
                                       borderSide: BorderSide(
                                           color: Colors.grey.shade200),
                                     ),
                                     focusedBorder: OutlineInputBorder(
-                                      borderRadius:
-                                          BorderRadius.circular(14),
+                                      borderRadius: BorderRadius.circular(14),
                                       borderSide: const BorderSide(
-                                          color: Color(0xFF1A73E8),
-                                          width: 1.5),
+                                          color: Color(0xFF1A73E8), width: 1.5),
                                     ),
                                     contentPadding: const EdgeInsets.all(14),
                                   ),
@@ -2984,8 +3330,7 @@ care_plans(
                                       )
                                     : InkWell(
                                         onTap: _saveProgressNote,
-                                        borderRadius:
-                                            BorderRadius.circular(16),
+                                        borderRadius: BorderRadius.circular(16),
                                         child: Container(
                                           height: 52,
                                           decoration: BoxDecoration(

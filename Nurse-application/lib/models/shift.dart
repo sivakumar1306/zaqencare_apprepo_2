@@ -26,9 +26,10 @@ class Shift {
   final String? useServiceDuration;
 
   // ✅ NEW: Shift type / block fields
-  final String? shiftMode;       // "individual" | "block"
-  final int? parentBlockId;      // null = parent/standalone, int = child shift
-  final String? department;      // program type for block shifts
+  final String? shiftMode; // "individual" | "block"
+  final int? parentBlockId; // null = parent/standalone, int = child shift
+  final String? department; // program type for block shifts
+  final String? notes;
 
   Shift({
     required this.shiftId,
@@ -53,6 +54,7 @@ class Shift {
     this.shiftMode,
     this.parentBlockId,
     this.department,
+    this.notes,
   });
 
   factory Shift.fromJson(Map<String, dynamic> json) {
@@ -76,8 +78,8 @@ class Shift {
       clockOut: json['clock_out'] != null
           ? DateTime.parse(json['clock_out'].toString())
           : null,
-      date: json['date']?.toString() ?? 
-            (json['shift_start_time']?.toString().split('T').first),
+      date: json['date']?.toString() ??
+          (json['shift_start_time']?.toString().split('T').first),
       shiftType: json['shift_type']?.toString(),
       client: () {
         final clientData = json['client'] ?? json['client_final'];
@@ -109,6 +111,7 @@ class Shift {
       shiftMode: json['shift_mode']?.toString(),
       parentBlockId: parseBigInt(json['parent_block_id']),
       department: json['department']?.toString(),
+      notes: json['notes']?.toString(),
     );
   }
 
@@ -131,6 +134,7 @@ class Shift {
       'shift_mode': shiftMode,
       'parent_block_id': parentBlockId,
       'department': department,
+      'notes': notes,
     };
   }
 
@@ -143,22 +147,46 @@ class Shift {
     if (department != null && department!.trim().isNotEmpty) return department;
     return clientId != null ? 'Client (ID: $clientId)' : 'Shift #$shiftId';
   }
+
   String? get clientLocation => client?.fullAddress;
   String? get clientServiceType => client?.serviceType ?? '';
 
   // ✅ Shift type classification helpers (UPDATED PER USER RULES)
-  bool get isBlock => (shiftMode ?? '').toLowerCase().trim() == 'block';
 
-  bool get isBlockChild => parentBlockId != null;
+  /// Parent payroll block
+  /// Example:
+  /// shift_mode='block', client_id=null, parent_block_id=null
+  bool get isBlockParent =>
+      (shiftMode ?? '').toLowerCase().trim() == 'block' &&
+      parentBlockId == null &&
+      clientId == null;
 
+  /// Child visit inside payroll block
+  /// Example:
+  /// shift_mode='individual', client_id=73, parent_block_id=24744
+  bool get isBlockChild =>
+      (shiftMode ?? '').toLowerCase().trim() == 'individual' &&
+      parentBlockId != null;
+
+  /// Individual shift
+  /// Example:
+  /// shift_mode='individual', client_id=55, parent_block_id=null
   bool get isStandalone =>
       (shiftMode ?? '').toLowerCase().trim() == 'individual' &&
       parentBlockId == null;
 
+  /// Backward compatibility
+  /// Existing code that uses `isBlock` will continue working
+  bool get isBlock => isBlockParent;
+
+  /// True if currently clocked in
   bool get isActive => clockIn != null && clockOut == null;
 
-  /// Only individual and child block shifts can be clocked in/out
-  bool get canClockInOut => isStandalone || isBlockChild;
+  /// Anything nurse can clock into:
+  /// - individual shift
+  /// - payroll parent block
+  /// - payroll child visit
+  bool get canClockInOut => isStandalone || isBlockParent || isBlockChild;
 
   Shift copyWith({
     int? shiftId,
@@ -182,6 +210,7 @@ class Shift {
     String? shiftMode,
     int? parentBlockId,
     String? department,
+    String? notes,
   }) {
     return Shift(
       shiftId: shiftId ?? this.shiftId,
@@ -205,6 +234,7 @@ class Shift {
       shiftMode: shiftMode ?? this.shiftMode,
       parentBlockId: parentBlockId ?? this.parentBlockId,
       department: department ?? this.department,
+      notes: notes ?? this.notes,
     );
   }
 

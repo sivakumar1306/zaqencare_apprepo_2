@@ -10,7 +10,7 @@ void main() async {
     'Authorization': 'Bearer $key',
   };
 
-  print('Checking Shift #2007 specifically...');
-  final r = await http.get(Uri.parse('$baseUrl/shift?shift_id=eq.2007&select=*'), headers: headers);
+  print('Searching for Sangrish...');
+  final r = await http.get(Uri.parse('$baseUrl/employee_final?first_name=ilike.*Sangrish*&select=*'), headers: headers);
   print('Result: ${r.body}');
 }

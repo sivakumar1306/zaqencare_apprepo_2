@@ -71,7 +71,7 @@ class IndividualShiftCard extends StatelessWidget {
                       if (shift.isBlockChild)
                         _buildTypeBadge('Visit inside Block', Colors.purple)
                       else if (shift.isStandalone)
-                        _buildTypeBadge('Standalone Visit', Colors.indigo),
+                        _buildTypeBadge('Individual Shift', Colors.indigo),
                       const Spacer(),
                       Text(
                         '#${shift.shiftId}',

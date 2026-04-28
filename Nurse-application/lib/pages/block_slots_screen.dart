@@ -172,7 +172,10 @@ class _BlockSlotsScreenState extends State<BlockSlotsScreen> {
                       context,
                       MaterialPageRoute(
                         builder: (_) =>
-                            ClientDetailsScreen(clientId: shift.clientId!),
+                            ClientDetailsScreen(
+                          clientId: shift.clientId!,
+                          shiftNotes: shift.notes,
+                        ),
                       ),
                     )
                 : null,

@@ -61,7 +61,6 @@ class Client {
   final String? livingArrangementsOtherOccupants;
   final String? accountingDetails;
   final Map<String, dynamic>? payrollData;
-  final String? password;
   final String? imageUrl;
   final List<String>? groups;
   final String? tagsV2;
@@ -134,7 +133,6 @@ class Client {
     this.livingArrangementsOtherOccupants,
     this.accountingDetails,
     this.payrollData,
-    this.password,
     this.imageUrl,
     this.groups,
     this.tagsV2,
@@ -229,7 +227,6 @@ class Client {
       payrollData: json['payroll_data'] is Map
           ? Map<String, dynamic>.from(json['payroll_data'])
           : null,
-      password: json['password']?.toString(),
       imageUrl: (json['image_url'] ?? json['imageUrl'] ?? json['photo_url'])
           ?.toString(),
       groups: json['groups'] is List

@@ -5,8 +5,9 @@ import '../services/care_plan_service.dart';
 /// Displays a premium summary of client/shift details as shown in the modern UI design.
 class ClientDetailsScreen extends StatefulWidget {
   final int clientId;
+  final String? shiftNotes;
 
-  const ClientDetailsScreen({super.key, required this.clientId});
+  const ClientDetailsScreen({super.key, required this.clientId, this.shiftNotes});
 
   @override
   State<ClientDetailsScreen> createState() => _ClientDetailsScreenState();
@@ -138,6 +139,10 @@ class _ClientDetailsScreenState extends State<ClientDetailsScreen> {
                 _buildDetailsRow('Service Type', serviceType),
                 const SizedBox(height: 24),
                 _buildDetailsRow('Skills Required', 'None specified'),
+                if (widget.shiftNotes?.isNotEmpty ?? false) ...[
+                  const SizedBox(height: 24),
+                  _buildDetailsRow('Notes', widget.shiftNotes!),
+                ],
               ],
             ),
           ),

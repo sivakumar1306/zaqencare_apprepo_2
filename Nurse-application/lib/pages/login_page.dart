@@ -1,10 +1,7 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:nurse_tracking_app/pages/dashboard_page.dart';
-import 'package:nurse_tracking_app/services/session.dart';
-import 'package:nurse_tracking_app/constants/tables.dart';
+import 'package:nurse_tracking_app/services/auth_service.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -15,65 +12,48 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   bool _isLoading = false;
-  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _idController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   bool _isPasswordVisible = false;
 
   Future<void> _signIn() async {
+    final identifier = _idController.text.trim();
+    final password = _passwordController.text.trim();
+
+    if (identifier.isEmpty || password.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter Employee ID/Email and password')),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+
     try {
-      setState(() => _isLoading = true);
+      // ✅ Call backend AuthService instead of Supabase
+      final result = await AuthService.login(identifier, password);
 
-      final email = _emailController.text.trim().toLowerCase();
-      final password = _passwordController.text.trim();
-
-      if (email.isEmpty || password.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Please enter both email and password')));
-        setState(() => _isLoading = false);
-        return;
-      }
-
-      debugPrint('🔍 Attempting manual login for: $email');
-
-      // ✅ Step 1: Query database directly for email and password
-      final List<dynamic> response = await Supabase.instance.client
-          .from(Tables.employee)
-          .select()
-          .eq('email', email)
-          .eq('password', password)
-          .limit(1);
-
-      if (response.isEmpty) {
-        if (mounted) {
+      if (mounted) {
+        if (result.success) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Invalid email or password.')),
+            SnackBar(content: Text('✅ ${result.message}')),
+          );
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(builder: (_) => const DashboardPage()),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('❌ ${result.message}'),
+              backgroundColor: Colors.redAccent,
+            ),
           );
         }
-        setState(() => _isLoading = false);
-        return;
       }
-
-      final employee = response.first as Map<String, dynamic>;
-      debugPrint('✅ Logged in manually as ${employee['email']}');
-
-      // ✅ Step 2: Save session locally
-      await SessionManager.saveSession(employee);
-
-      // ✅ Navigate to dashboard
+    } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('✅ Login successful')),
-        );
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const DashboardPage()),
-        );
-      }
-    } catch (error, stack) {
-      debugPrint('❌ Login error: $error');
-      debugPrint(stack.toString());
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Login failed: $error')),
+          SnackBar(content: Text('An unexpected error occurred: $e')),
         );
       }
     } finally {
@@ -83,14 +63,10 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   void dispose() {
-    _emailController.dispose();
+    _idController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
-
-  // ─────────────────────────────────────────────
-  //  UI ONLY — nothing below touches logic/API
-  // ─────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -104,10 +80,8 @@ class _LoginPageState extends State<LoginPage> {
     final effectiveCard = isDark ? const Color(0xFF111E30) : Colors.white;
     final effectiveTitle = isDark ? Colors.white : const Color(0xFF0B1628);
     const effectiveSubtitle = Color(0xFF8896A8);
-    final effectiveInputBg =
-        isDark ? const Color(0xFF18273D) : const Color(0xFFF3F7FB);
-    final effectiveInputBorder =
-        isDark ? const Color(0xFF243350) : const Color(0xFFDDE4EE);
+    final effectiveInputBg = isDark ? const Color(0xFF18273D) : const Color(0xFFF3F7FB);
+    final effectiveInputBorder = isDark ? const Color(0xFF243350) : const Color(0xFFDDE4EE);
     final effectiveInputText = isDark ? Colors.white : const Color(0xFF0B1628);
     const effectiveLabel = Color(0xFF8896A8);
 
@@ -119,17 +93,14 @@ class _LoginPageState extends State<LoginPage> {
     }) =>
         InputDecoration(
           labelText: label,
-          labelStyle: const TextStyle(
-              fontSize: 13, color: effectiveLabel, fontWeight: FontWeight.w500),
+          labelStyle: const TextStyle(fontSize: 13, color: effectiveLabel, fontWeight: FontWeight.w500),
           hintText: hint,
-          hintStyle: TextStyle(
-              color: effectiveLabel.withValues(alpha: 0.5), fontSize: 14),
+          hintStyle: TextStyle(color: effectiveLabel.withOpacity(0.5), fontSize: 14),
           prefixIcon: prefix,
           suffixIcon: suffix,
           filled: true,
           fillColor: effectiveInputBg,
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
             borderSide: BorderSide(color: effectiveInputBorder, width: 1),
@@ -138,25 +109,15 @@ class _LoginPageState extends State<LoginPage> {
             borderRadius: BorderRadius.circular(14),
             borderSide: const BorderSide(color: accentTeal, width: 1.5),
           ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: BorderSide(color: effectiveInputBorder, width: 1),
-          ),
         );
 
     return Scaffold(
       backgroundColor: const Color(0xFF0B1628),
       body: Stack(
         children: [
-          // ── Decorative background ─────────────────────────
-          Positioned.fill(
-            child: CustomPaint(painter: _BgPainter()),
-          ),
-
-          // ── Content ───────────────────────────────────────
+          Positioned.fill(child: CustomPaint(painter: _BgPainter())),
           SafeArea(
             child: SingleChildScrollView(
-              physics: const ClampingScrollPhysics(),
               child: ConstrainedBox(
                 constraints: BoxConstraints(minHeight: screenHeight),
                 child: Padding(
@@ -172,234 +133,55 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                         children: [
                           SizedBox(height: screenHeight * 0.06),
-
-                          // ── Brand pill ────────────────────
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: accentGlow,
-                              borderRadius: BorderRadius.circular(30),
-                              border: Border.all(
-                                color: accentTeal.withValues(alpha: 0.25),
-                                width: 1,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 22,
-                                  height: 22,
-                                  decoration: BoxDecoration(
-                                    color: accentTeal,
-                                    borderRadius: BorderRadius.circular(7),
-                                  ),
-                                  child: const Icon(
-                                    Icons.medical_services_rounded,
-                                    size: 13,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                const Text(
-                                  'ZaqenCare',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: accentTealLight,
-                                    letterSpacing: 0.3,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-
+                          _buildBrandPill(accentGlow, accentTeal, accentTealLight),
                           SizedBox(height: screenHeight * 0.032),
-
-                          // ── Hero text ─────────────────────
-                          const Text(
-                            'Staff\nPortal.',
-                            style: TextStyle(
-                              fontSize: 54,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                              height: 1.0,
-                              letterSpacing: -2,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Container(
-                                width: 24,
-                                height: 3,
-                                decoration: BoxDecoration(
-                                  color: accentTeal,
-                                  borderRadius: BorderRadius.circular(2),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(
-                                'Care Management System',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: Colors.white.withValues(alpha: 0.4),
-                                  letterSpacing: 0.8,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                            ],
-                          ),
-
+                          _buildHeroText(),
                           SizedBox(height: screenHeight * 0.045),
-
-                          // ── Login card ────────────────────
                           Container(
                             decoration: BoxDecoration(
                               color: effectiveCard,
                               borderRadius: BorderRadius.circular(22),
                               border: Border.all(
-                                color: isDark
-                                    ? Colors.white.withValues(alpha: 0.05)
-                                    : Colors.black.withValues(alpha: 0.04),
+                                color: isDark ? Colors.white.withOpacity(0.05) : Colors.black.withOpacity(0.04),
                                 width: 1,
                               ),
                             ),
-                            padding: const EdgeInsets.fromLTRB(22, 24, 22, 24),
+                            padding: const EdgeInsets.all(22),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                // Card top row
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            'Welcome back',
-                                            style: TextStyle(
-                                              fontSize: 19,
-                                              fontWeight: FontWeight.w700,
-                                              color: effectiveTitle,
-                                              letterSpacing: -0.4,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 3),
-                                          const Text(
-                                            'Sign in to continue',
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              color: effectiveSubtitle,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    // Decorative dot cluster
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Column(
-                                        children: [
-                                          Row(children: [
-                                            _dot(accentTeal, 7),
-                                            const SizedBox(width: 4),
-                                            _dot(
-                                                accentTealLight.withValues(
-                                                    alpha: 0.35),
-                                                5),
-                                          ]),
-                                          const SizedBox(height: 4),
-                                          Row(children: [
-                                            _dot(
-                                                accentTealLight.withValues(
-                                                    alpha: 0.35),
-                                                5),
-                                            const SizedBox(width: 4),
-                                            _dot(
-                                                accentTeal.withValues(
-                                                    alpha: 0.25),
-                                                7),
-                                          ]),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                _buildCardHeader(effectiveTitle, effectiveSubtitle, accentTeal, accentTealLight),
                                 const SizedBox(height: 22),
-
-                                // Email field
                                 TextFormField(
-                                  controller: _emailController,
-                                  keyboardType: TextInputType.emailAddress,
-                                  textInputAction: TextInputAction.next,
-                                  style: TextStyle(
-                                      fontSize: 14, color: effectiveInputText),
+                                  controller: _idController,
+                                  style: TextStyle(fontSize: 14, color: effectiveInputText),
                                   decoration: field(
-                                    label: 'Email address',
-                                    hint: 'nurse@hospital.com',
-                                    prefix: const Icon(Icons.email_outlined,
-                                        size: 18, color: effectiveLabel),
+                                    label: 'Employee ID or Email',
+                                    hint: '1001 or nurse@example.com',
+                                    prefix: const Icon(Icons.person_outline, size: 18, color: effectiveLabel),
                                   ),
                                 ),
                                 const SizedBox(height: 13),
-
-                                // Password field
                                 TextFormField(
                                   controller: _passwordController,
                                   obscureText: !_isPasswordVisible,
-                                  textInputAction: TextInputAction.done,
                                   onFieldSubmitted: (_) => _signIn(),
-                                  style: TextStyle(
-                                      fontSize: 14, color: effectiveInputText),
+                                  style: TextStyle(fontSize: 14, color: effectiveInputText),
                                   decoration: field(
                                     label: 'Password',
                                     hint: '••••••••',
-                                    prefix: const Icon(Icons.lock_outline,
-                                        size: 18, color: effectiveLabel),
+                                    prefix: const Icon(Icons.lock_outline, size: 18, color: effectiveLabel),
                                     suffix: IconButton(
-                                      onPressed: () => setState(() =>
-                                          _isPasswordVisible =
-                                              !_isPasswordVisible),
+                                      onPressed: () => setState(() => _isPasswordVisible = !_isPasswordVisible),
                                       icon: Icon(
-                                        _isPasswordVisible
-                                            ? Icons.visibility_outlined
-                                            : Icons.visibility_off_outlined,
+                                        _isPasswordVisible ? Icons.visibility_outlined : Icons.visibility_off_outlined,
                                         size: 18,
                                         color: effectiveLabel,
                                       ),
                                     ),
                                   ),
                                 ),
-                                const SizedBox(height: 6),
-
-                                // Forgot password
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: TextButton(
-                                    onPressed: () {},
-                                    style: TextButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                      minimumSize: Size.zero,
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                    child: const Text(
-                                      'Forgot password?',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: accentTeal,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 18),
-
-                                // Sign in button
+                                const SizedBox(height: 24),
                                 SizedBox(
                                   height: 50,
                                   child: ElevatedButton(
@@ -407,61 +189,16 @@ class _LoginPageState extends State<LoginPage> {
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: accentTeal,
                                       foregroundColor: Colors.white,
-                                      disabledBackgroundColor:
-                                          accentTeal.withValues(alpha: 0.45),
-                                      disabledForegroundColor: Colors.white,
-                                      elevation: 0,
-                                      shadowColor: Colors.transparent,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                                     ),
                                     child: _isLoading
-                                        ? const SizedBox(
-                                            height: 20,
-                                            width: 20,
-                                            child: CircularProgressIndicator(
-                                              color: Colors.white,
-                                              strokeWidth: 2,
-                                            ),
-                                          )
-                                        : const Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            children: [
-                                              Text(
-                                                'Sign in',
-                                                style: TextStyle(
-                                                  fontSize: 15,
-                                                  fontWeight: FontWeight.w600,
-                                                  letterSpacing: 0.2,
-                                                ),
-                                              ),
-                                              SizedBox(width: 8),
-                                              Icon(Icons.arrow_forward_rounded,
-                                                  size: 18),
-                                            ],
-                                          ),
+                                        ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                                        : const Text('Sign In', style: TextStyle(fontWeight: FontWeight.bold)),
                                   ),
                                 ),
                               ],
                             ),
                           ),
-
-                          SizedBox(height: screenHeight * 0.04),
-
-                          // ── Footer ────────────────────────
-                          Center(
-                            child: Text(
-                              '· ZaqenCare v1.0 ·',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: Colors.white.withValues(alpha: 0.2),
-                                letterSpacing: 1.8,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 24),
                         ],
                       ),
                     ),
@@ -475,82 +212,60 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
-  Widget _dot(Color color, double size) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-      );
+  Widget _buildBrandPill(Color bg, Color primary, Color secondary) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: primary.withOpacity(0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.medical_services_rounded, size: 16, color: primary),
+          const SizedBox(width: 8),
+          Text('ZaqenCare', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: secondary)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeroText() {
+    return const Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Staff\nPortal.', style: TextStyle(fontSize: 54, fontWeight: FontWeight.w800, color: Colors.white, height: 1.0)),
+        SizedBox(height: 12),
+        Text('Care Management System', style: TextStyle(color: Colors.white54, letterSpacing: 0.8)),
+      ],
+    );
+  }
+
+  Widget _buildCardHeader(Color titleCol, Color subCol, Color accent1, Color accent2) {
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Welcome back', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: titleCol)),
+              Text('Sign in with your credentials', style: TextStyle(fontSize: 13, color: subCol)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-// ── Background painter ──────────────────────────────────────────────────────
 class _BgPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    // Base
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height),
-      Paint()..color = const Color(0xFF0B1628),
-    );
-
-    // Large teal blob — top right
-    canvas.drawCircle(
-      Offset(size.width + 50, -70),
-      230,
-      Paint()
-        ..color = const Color(0xFF1D9E75).withValues(alpha: 0.13)
-        ..style = PaintingStyle.fill,
-    );
-
-    // Smaller inner blob
-    canvas.drawCircle(
-      Offset(size.width - 10, 50),
-      110,
-      Paint()
-        ..color = const Color(0xFF1D9E75).withValues(alpha: 0.08)
-        ..style = PaintingStyle.fill,
-    );
-
-    // Ring outline
-    canvas.drawCircle(
-      Offset(size.width + 50, -70),
-      270,
-      Paint()
-        ..color = const Color(0xFF1D9E75).withValues(alpha: 0.1)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
-
-    // Subtle second ring
-    canvas.drawCircle(
-      Offset(size.width + 50, -70),
-      310,
-      Paint()
-        ..color = const Color(0xFF1D9E75).withValues(alpha: 0.05)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
-
-    // Bottom-left dim blob
-    canvas.drawCircle(
-      Offset(-50, size.height + 30),
-      180,
-      Paint()
-        ..color = const Color(0xFF0F6E56).withValues(alpha: 0.07)
-        ..style = PaintingStyle.fill,
-    );
-
-    // Dot grid — upper portion only
-    final dotPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.035)
-      ..style = PaintingStyle.fill;
-    const spacing = 26.0;
-    for (double x = spacing; x < size.width; x += spacing) {
-      for (double y = spacing; y < size.height * 0.42; y += spacing) {
-        canvas.drawCircle(Offset(x, y), 1.1, dotPaint);
-      }
-    }
+    final paint = Paint()..color = const Color(0xFF1D9E75).withOpacity(0.1);
+    canvas.drawCircle(Offset(size.width, 0), 200, paint);
+    canvas.drawCircle(Offset(0, size.height), 150, paint);
   }
-
   @override
-  bool shouldRepaint(_BgPainter old) => false;
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

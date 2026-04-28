@@ -9,15 +9,15 @@ plugins {
 }
 
 android {
-    namespace = "ca.zaqencare.app"
+    namespace = "com.nursetracker.app"
     compileSdk = 36
 
     defaultConfig {
-    applicationId = "ca.zaqencare.app"
+    applicationId = "com.nursetracker.app"
     minSdk = flutter.minSdkVersion
     targetSdk = 36
-    versionCode = 20
-    versionName = "2.0.0"
+    versionCode = 30
+    versionName = "2.0.10"
 }
 
 

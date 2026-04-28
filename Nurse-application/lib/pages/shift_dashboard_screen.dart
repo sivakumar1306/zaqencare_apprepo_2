@@ -24,7 +24,7 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
   
   List<Shift> _blocks = [];
   Map<int, List<Shift>> _blockChildren = {};
-  List<Shift> _standalone = [];
+
   
   bool _loading = true;
   String? _error;
@@ -52,16 +52,18 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
           blocks.add(s);
         } else if (s.isBlockChild) {
           children.putIfAbsent(s.parentBlockId!, () => []).add(s);
-        } else if (s.isStandalone) {
-          standalone.add(s);
         }
       }
+
+
+      
+      // Sort blocks by time
+      blocks.sort((a, b) => _parseTimeMinutes(a.shiftStartTime).compareTo(_parseTimeMinutes(b.shiftStartTime)));
 
       if (mounted) {
         setState(() {
           _blocks = blocks;
           _blockChildren = children;
-          _standalone = standalone;
           _loading = false;
         });
       }
@@ -73,6 +75,22 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
         });
       }
     }
+  }
+
+  int _parseTimeMinutes(String? timeStr) {
+    if (timeStr == null || timeStr.isEmpty) return 9999;
+    final formats = ['h:mm a', 'hh:mm a', 'HH:mm:ss', 'HH:mm'];
+    for (final f in formats) {
+      try {
+        final p = DateFormat(f).parse(timeStr);
+        return p.hour * 60 + p.minute;
+      } catch (_) {}
+    }
+    try {
+      final dt = DateTime.parse(timeStr);
+      return dt.hour * 60 + dt.minute;
+    } catch (_) {}
+    return 9999;
   }
 
   @override
@@ -149,7 +167,7 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
       );
     }
 
-    if (_blocks.isEmpty && _standalone.isEmpty) {
+    if (_blocks.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -190,37 +208,6 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
                   },
                 )),
             const SizedBox(height: 32),
-          ],
-
-          // Standalone Visits Section
-          if (_standalone.isNotEmpty) ...[
-            _buildSectionHeader('STANDALONE VISITS', const Color(0xFF1A73E8)),
-            const SizedBox(height: 16),
-            ..._standalone.map((shift) => IndividualShiftCard(
-                  shift: shift,
-                  employee: widget.employee,
-                  isClockedIn: shift.isActive,
-                  onViewTasks: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TaskListScreen(
-                          shift: shift,
-                          employee: widget.employee,
-                        ),
-                      ),
-                    );
-                    _loadShifts();
-                  },
-                  onViewDetails: shift.clientId != null
-                      ? () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => ClientDetailsScreen(clientId: shift.clientId!),
-                            ),
-                          )
-                      : null,
-                )),
           ],
         ],
       ),
