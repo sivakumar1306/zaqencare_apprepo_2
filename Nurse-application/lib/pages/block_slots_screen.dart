@@ -175,6 +175,9 @@ class _BlockSlotsScreenState extends State<BlockSlotsScreen> {
                             ClientDetailsScreen(
                           clientId: shift.clientId!,
                           shiftNotes: shift.notes,
+                          skills: shift.skills,
+                          progressNotes: shift.shiftProgressNote,
+                          serviceInstructions: shift.serviceInstructions,
                         ),
                       ),
                     )

@@ -208,24 +208,24 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
       final now = DateTime.now();
       final todayStr = now.toIso8601String().substring(0, 10);
 
-      // BROAD FETCH: match all across time to ensure timezone safety
-      // Using explicit alias 'client:client_final!fk_shift_client(*)' to match Shift model expectations
-      final response = await supabase
-          .from('shift')
-          .select('''
-*,
-client:client_final!fk_shift_client(
-  *,
-  care_plans!care_plans_client_id_fkey(
-    *,
-    care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
-  )
-)
-''')
-          .eq('emp_id', empId)
-          .eq('date', todayStr)
+      // Check if we have an active parent block (restored or currently selected)
+      final activeParentId = _activeParentShift?.shiftId;
+      var query = supabase.from('shift').select('*, client:client_final!fk_shift_client(*)');
+
+      if (activeParentId != null) {
+        // OVERNIGHT/ACTIVE SESSION MODE: Fetch by block relationship
+        // This ensures visits are returned even if they belong to yesterday's date
+        debugPrint('🌙 Active Parent Block found ($activeParentId). Fetching by relationship...');
+        query = query.or('shift_id.eq.$activeParentId,parent_block_id.eq.$activeParentId');
+      } else {
+        // NORMAL MODE: Fetch by today's date
+        query = query.eq('emp_id', empId).eq('date', todayStr);
+      }
+
+      final response = await query
           .filter('shift_status', 'in',
-              '("Scheduled","Assigned","Clocked in","Clocked out","active","in_progress")');
+              '("Scheduled","Assigned","Accepted","Clocked in","Clocked out","active","in_progress","clocked_in","clocked_out")')
+          .order('shift_start_time', ascending: true);
 
       debugPrint("========== RAW TODAY SHIFTS RESPONSE ==========");
       debugPrint(jsonEncode(response));
@@ -239,27 +239,18 @@ client:client_final!fk_shift_client(
         return [];
       }
 
-      final allShifts =
+      final todayShifts =
           (response as List).map((s) => Shift.fromJson(s)).toList();
 
-      // Use LOCAL date string filtering to identify today's assignments
-      final todayShifts = allShifts.where((s) {
-        final rawDate = s.date ?? '';
-        if (rawDate.isEmpty) return false;
-
-        // Match string-wise (YYYY-MM-DD vs YYYY-MM-DD)
-        final shiftDateStr =
-            rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate;
-        final isMatch = shiftDateStr == todayStr;
-
-        debugPrint(
-            '🔍 Shift ${s.shiftId} | DB Date: "$rawDate" (Short: $shiftDateStr) | Today: $todayStr | Match: $isMatch');
-
-        return isMatch;
-      }).toList();
+      debugPrint('🚨 --- RUNTIME DIAGNOSTICS: _todayShifts ---');
+      for (final s in todayShifts) {
+        debugPrint('id=${s.shiftId} parent=${s.parentBlockId} client=${s.clientId} mode=${s.shiftMode} '
+            'parent?=${s.isBlock} child?=${s.isBlockChild} standalone?=${s.isStandalone} status=${s.shiftStatus}');
+      }
+      debugPrint('🚨 ---------------------------------------');
 
       debugPrint(
-          '✅ Filtered to ${todayShifts.length} shift(s) for TODAY across ${allShifts.length} total shifts');
+          '✅ Loaded ${todayShifts.length} shift(s) for TODAY (emp $empId, date $todayStr)');
       return todayShifts;
     } catch (e) {
       debugPrint('❌ Error fetching shifts in TimeTrackingPage: $e');
@@ -339,22 +330,25 @@ client:client_final!fk_shift_client(
         }
       }
 
-      debugPrint("========== TODAY SHIFTS ==========");
+      debugPrint("🚨 --- RUNTIME DIAGNOSTICS: _todayShifts ---");
       for (final s in _todayShifts) {
         debugPrint("id=${s.shiftId} "
             "parent=${s.parentBlockId} "
             "client=${s.clientId} "
             "mode=${s.shiftMode} "
-            "isBlock=${s.isBlock} "
-            "isChild=${s.isBlockChild} "
-            "isStandalone=${s.isStandalone}");
+            "parent?=${s.isBlock} "
+            "child?=${s.isBlockChild} "
+            "standalone?=${s.isStandalone} "
+            "status=${s.shiftStatus}");
       }
+      debugPrint("🚨 ---------------------------------------");
 
-      debugPrint("========== ACTIVE STATE ==========");
-      debugPrint("parent=${_activeParentShift?.shiftId}");
-      debugPrint("child=${_activeChildShift?.shiftId}");
-      debugPrint("standalone=${_activeStandaloneShift?.shiftId}");
-      debugPrint("resolvedActive=${_activeShift?.shiftId}");
+      debugPrint("🚨 --- RUNTIME DIAGNOSTICS: ACTIVE STATE ---");
+      debugPrint("_activeParentShift?.shiftId: ${_activeParentShift?.shiftId}");
+      debugPrint("_activeShift?.shiftId: ${_activeShift?.shiftId}");
+      debugPrint("_childLogId: $_childLogId");
+      debugPrint("_parentLogId: $_parentLogId");
+      debugPrint("🚨 ---------------------------------------");
 
       // 4. Default top-level selection if none active
       if (_activeShift == null && _todayShifts.isNotEmpty) {
@@ -1884,57 +1878,63 @@ care_plans!care_plans_client_id_fkey(
       final empId = await SessionManager.getEmpId();
       if (empId == null) return;
 
-      // 1. Find previous completed time_logs row for same employee
-      final prevLog = await supabase
-          .from('time_logs')
-          .select('*')
-          .eq('emp_id', empId)
-          .not('clock_out_time', 'is', null)
-          .neq('shift_id', toShiftId)
-          .order('clock_out_time', ascending: false)
-          .limit(1)
-          .maybeSingle();
+      // 1. Build chronological visit sequence from today's shifts
+      // (_todayShifts is already sorted by shift_start_time ASC)
+      final visitSequence =
+          _todayShifts.where((s) => s.clientId != null).toList();
 
-      if (prevLog == null) {
-        debugPrint('Travel log: No previous shift found');
+      // 2. Find current shift index in that sequence
+      final currentIndex =
+          visitSequence.indexWhere((s) => s.shiftId == toShiftId);
+
+      // 3. Logic: First shift of the day has no "previous client" to travel from
+      if (currentIndex <= 0) {
+        debugPrint(
+            'Travel log: First visit of the day or shift not found, skipping.');
         return;
       }
 
-      final startLat = (prevLog['clock_out_latitude'] as num?)?.toDouble();
-      final startLng = (prevLog['clock_out_longitude'] as num?)?.toDouble();
+      final previousVisit = visitSequence[currentIndex - 1];
+      final currentVisit = visitSequence[currentIndex];
 
-      if (startLat == null || startLng == null) {
-        debugPrint('Travel log: Missing coordinates in previous shift');
+      // 4. Use static client coordinates for origin and destination
+      final startLat = previousVisit.client?.latitude;
+      final startLng = previousVisit.client?.longitude;
+      final destLat = currentVisit.client?.latitude;
+      final destLng = currentVisit.client?.longitude;
+
+      if (startLat == null ||
+          startLng == null ||
+          destLat == null ||
+          destLng == null) {
+        debugPrint(
+            'Travel log: Missing client coordinates for travel calculation.');
         return;
       }
 
-      final fromShiftId = prevLog['shift_id'] as int;
-      final fromTimeLogId = prevLog['id'].toString();
-
-      // 2. Duplicate Protection: check if (from_time_log_id, to_time_log_id) already exists
+      // 5. Duplicate Protection: check if this shift-to-shift travel is already logged
       final existing = await supabase
           .from('travel_logs')
           .select('id')
-          .eq('from_time_log_id', fromTimeLogId)
-          .eq('to_time_log_id', toTimeLogId)
+          .eq('from_shift_id', previousVisit.shiftId)
+          .eq('to_shift_id', currentVisit.shiftId)
           .maybeSingle();
 
       if (existing != null) {
-        debugPrint('Travel log: Duplicate travel log detected, skipping');
+        debugPrint('Travel log: Sequence already logged, skipping.');
         return;
       }
 
-      // 3. Distance Calculation
-      // Calculate straight distance using local Haversine (meters -> km)
+      // 6. Calculate straight distance (Haversine)
       final straightMeters =
-          _calculateDistance(startLat, startLng, endLat, endLng);
+          _calculateDistance(startLat, startLng, destLat, destLng);
       final straightKm = straightMeters / 1000.0;
 
-      // Calculate route distance using existing directions service
+      // 7. Calculate route distance (Google Directions)
       final directionsService = DirectionsService();
       final result = await directionsService.getDirections(
         origin: LatLng(startLat, startLng),
-        destination: LatLng(endLat, endLng),
+        destination: LatLng(destLat, destLng),
       );
 
       double? routeKm;
@@ -1945,30 +1945,27 @@ care_plans!care_plans_client_id_fkey(
         estimatedMins = _parseDurationString(result.duration);
       }
 
-      // 4. Insert into travel_logs
+      // 8. Persist to travel_logs
       await supabase.from('travel_logs').insert({
         'emp_id': empId,
-        'from_shift_id': fromShiftId,
-        'to_shift_id': toShiftId,
-        'from_time_log_id': fromTimeLogId,
+        'from_shift_id': previousVisit.shiftId,
+        'to_shift_id': currentVisit.shiftId,
+        'from_time_log_id':
+            null, // Set to null as this is now a scheduled-based log
         'to_time_log_id': toTimeLogId,
         'start_lat': startLat,
         'start_lng': startLng,
-        'end_lat': endLat,
-        'end_lng': endLng,
+        'end_lat': destLat,
+        'end_lng': destLng,
         'straight_distance_km': double.parse(straightKm.toStringAsFixed(2)),
         'route_distance_km': routeKm,
         'estimated_minutes': estimatedMins,
       });
 
-      debugPrint('Previous shift found: $fromShiftId');
-      debugPrint('Current shift: $toShiftId');
-      debugPrint('Travel distance: ${routeKm ?? straightKm} km');
-      debugPrint('Estimated time: ${estimatedMins ?? "N/A"} mins');
-      debugPrint('Travel log inserted successfully');
+      debugPrint(
+          'Travel log saved: ${previousVisit.shiftId} -> ${currentVisit.shiftId}');
     } catch (e) {
       debugPrint('❌ Travel logging failed: $e');
-      // Fail-safe: do not interrupt clock-in flow
     }
   }
 
@@ -2069,9 +2066,19 @@ care_plans!care_plans_client_id_fkey(
           .eq('id', _activeClient!.id)
           .single();
 
-      Map<String, dynamic> progressNotes = {};
-      if (response['progress_notes'] != null) {
-        progressNotes = Map<String, dynamic>.from(response['progress_notes']);
+      final raw = response['progress_notes'];
+      Map<String, dynamic> progressNotes;
+
+      if (raw == null) {
+        progressNotes = {};
+      } else if (raw is Map) {
+        progressNotes = Map<String, dynamic>.from(raw);
+      } else if (raw is List) {
+        // Handle case where DB column is initialized as an empty array []
+        progressNotes = {};
+      } else {
+        debugPrint('Unexpected progress_notes type: ${raw.runtimeType}');
+        progressNotes = {};
       }
 
       // 2. Prepare new entry
@@ -2224,6 +2231,21 @@ care_plans!care_plans_client_id_fkey(
 
   @override
   Widget build(BuildContext context) {
+    // RUNTIME DIAGNOSTICS: RENDER FILTER EVALUATION
+    final filteredVisits = _todayShifts.where((s) =>
+      s.isBlockChild &&
+      s.parentBlockId == _activeParentShift?.shiftId
+    ).toList();
+    
+    final clientShifts = _todayShifts.where((s) => s.clientId != null).toList();
+
+    debugPrint('🚨 --- RUNTIME DIAGNOSTICS: RENDER EVAL ---');
+    debugPrint('Filtered Visits Count: ${filteredVisits.length}');
+    debugPrint('Filtered Visit IDs: ${filteredVisits.map((s) => s.shiftId).toList()}');
+    debugPrint('Total Client Shifts Count: ${clientShifts.length}');
+    debugPrint('Total Client Shift IDs: ${clientShifts.map((s) => s.shiftId).toList()}');
+    debugPrint('🚨 ---------------------------------------');
+
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
@@ -2568,7 +2590,8 @@ care_plans!care_plans_client_id_fkey(
                           // Unified Action Button
                           SizedBox(
                             width: double.infinity,
-                            child: _canManualClockIn
+                            child: (_canManualClockIn &&
+                                    _activeShift?.isBlockChild != true)
                                 ? ElevatedButton.icon(
                                     onPressed: _manualClockIn,
                                     icon: _manualClockingIn
@@ -2581,11 +2604,9 @@ care_plans!care_plans_client_id_fkey(
                                           )
                                         : const Icon(Icons.play_arrow_rounded),
                                     label: Text(
-                                      _activeShift?.isBlockChild == true
-                                          ? 'Start Client Visit'
-                                          : (_activeShift?.isBlock == true
-                                              ? 'Start Payroll Day'
-                                              : 'Clock In'),
+                                      _activeShift?.isBlock == true
+                                          ? 'Start Payroll Day'
+                                          : 'Clock In',
                                       style: const TextStyle(
                                           fontWeight: FontWeight.bold,
                                           fontSize: 16),
@@ -2601,9 +2622,18 @@ care_plans!care_plans_client_id_fkey(
                                       elevation: 2,
                                     ),
                                   )
-                                : _canManualClockOut
+                                : (_isStandaloneClockedIn ||
+                                        (_isParentClockedIn &&
+                                            !_isChildClockedIn))
                                     ? ElevatedButton.icon(
-                                        onPressed: _manualClockOut,
+                                        onPressed: () async {
+                                          if (_activeShift?.isBlockChild ==
+                                              true) {
+                                            setState(() =>
+                                                _activeChildShift = null);
+                                          }
+                                          await _manualClockOut();
+                                        },
                                         icon: _manualClockingOut
                                             ? const SizedBox(
                                                 width: 18,
@@ -2614,15 +2644,29 @@ care_plans!care_plans_client_id_fkey(
                                                         color: Colors.white),
                                               )
                                             : const Icon(Icons.stop_rounded),
-                                        label: Text(
-                                          _activeShift?.isBlockChild == true
-                                              ? 'Finish Client Visit'
-                                              : (_activeShift?.isBlock == true
+                                        label: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              _isParentClockedIn
                                                   ? 'End Payroll Day'
-                                                  : 'Clock Out'),
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 16),
+                                                  : 'Clock Out',
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 16),
+                                            ),
+                                            if (_isParentClockedIn &&
+                                                _parentClockInUtc != null) ...[
+                                              const SizedBox(width: 8),
+                                              _LiveTimer(
+                                                  startTime: _parentClockInUtc!,
+                                                  style: const TextStyle(
+                                                      fontSize: 14,
+                                                      fontWeight:
+                                                          FontWeight.normal,
+                                                      color: Colors.white70)),
+                                            ]
+                                          ],
                                         ),
                                         style: ElevatedButton.styleFrom(
                                           backgroundColor:
@@ -2645,15 +2689,47 @@ care_plans!care_plans_client_id_fkey(
                                               BorderRadius.circular(14),
                                         ),
                                         child: Center(
-                                          child: Text(
-                                            _isChildClockedIn
-                                                ? 'Client Visit Active'
-                                                : (_isParentClockedIn
-                                                    ? 'Payroll Session Active'
-                                                    : 'Ready to Start'),
-                                            style: TextStyle(
-                                                color: Colors.grey.shade600,
-                                                fontWeight: FontWeight.bold),
+                                          child: Row(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              Text(
+                                                _isChildClockedIn
+                                                    ? 'Client Visit Active'
+                                                    : (_isParentClockedIn
+                                                        ? 'Payroll Session Active'
+                                                        : 'Ready to Start'),
+                                                style: TextStyle(
+                                                    color: Colors.grey.shade600,
+                                                    fontWeight:
+                                                        FontWeight.bold),
+                                              ),
+                                              if (_isChildClockedIn &&
+                                                  _childClockInUtc !=
+                                                      null) ...[
+                                                const SizedBox(width: 8),
+                                                _LiveTimer(
+                                                  startTime: _childClockInUtc!,
+                                                  style: TextStyle(
+                                                      color:
+                                                          Colors.grey.shade600,
+                                                      fontWeight:
+                                                          FontWeight.normal),
+                                                ),
+                                              ] else if (_isParentClockedIn &&
+                                                  _parentClockInUtc !=
+                                                      null) ...[
+                                                const SizedBox(width: 8),
+                                                _LiveTimer(
+                                                  startTime: _parentClockInUtc!,
+                                                  style: TextStyle(
+                                                      color:
+                                                          Colors.grey.shade600,
+                                                      fontWeight:
+                                                          FontWeight.normal),
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ),
                                       ),
@@ -2680,11 +2756,23 @@ care_plans!care_plans_client_id_fkey(
                                 ],
                               ),
                             ),
-                            ..._todayShifts
-                                .where((s) =>
-                                    s.isBlockChild &&
-                                    s.parentBlockId ==
-                                        _activeParentShift?.shiftId)
+                            ...() {
+                              final filtered = _todayShifts.where((s) =>
+                                  s.isBlockChild &&
+                                  s.parentBlockId ==
+                                      _activeParentShift?.shiftId).toList();
+                              
+                              if (filtered.isEmpty && _todayShifts.isNotEmpty) {
+                                debugPrint('⚠️ Payroll block list is empty. '
+                                    'Today shifts count: ${_todayShifts.length}. '
+                                    'Active Parent: ${_activeParentShift?.shiftId}. '
+                                    'Example shift: id=${_todayShifts.first.shiftId} '
+                                    'isChild=${_todayShifts.first.isBlockChild} '
+                                    'parentId=${_todayShifts.first.parentBlockId}');
+                              }
+                              
+                              return filtered;
+                            }()
                                 .map((shift) {
                               final isSelected =
                                   _activeChildShift?.shiftId == shift.shiftId;
@@ -2693,18 +2781,26 @@ care_plans!care_plans_client_id_fkey(
                               final status =
                                   liveShift.shiftStatus ?? 'Scheduled';
 
+                              final isClockedInStatus = status.toLowerCase().contains('clocked in');
+
                               return Container(
                                 margin: const EdgeInsets.only(bottom: 12),
                                 decoration: BoxDecoration(
-                                  color: isSelected
-                                      ? const Color(0xFFE3F2FD)
-                                      : Colors.white,
+                                  color: isClockedInStatus
+                                      ? const Color(0xFFE8F5E9)
+                                      : (isSelected
+                                          ? const Color(0xFFE3F2FD)
+                                          : Colors.white),
                                   borderRadius: BorderRadius.circular(16),
                                   border: Border.all(
-                                    color: isSelected
-                                        ? const Color(0xFF1A73E8)
-                                        : Colors.grey.shade200,
-                                    width: isSelected ? 1.5 : 1,
+                                    color: isClockedInStatus
+                                        ? const Color(0xFF4CAF50)
+                                        : (isSelected
+                                            ? const Color(0xFF1A73E8)
+                                            : Colors.grey.shade200),
+                                    width: (isSelected || isClockedInStatus)
+                                        ? 1.5
+                                        : 1,
                                   ),
                                   boxShadow: [
                                     BoxShadow(
@@ -2747,14 +2843,18 @@ care_plans!care_plans_client_id_fkey(
                                                       horizontal: 8,
                                                       vertical: 4),
                                               decoration: BoxDecoration(
-                                                color: Colors.grey.shade100,
+                                                color: isClockedInStatus
+                                                    ? const Color(0xFFC8E6C9)
+                                                    : Colors.grey.shade100,
                                                 borderRadius:
                                                     BorderRadius.circular(6),
                                               ),
                                               child: Text(
                                                 status,
                                                 style: TextStyle(
-                                                  color: Colors.grey.shade700,
+                                                  color: isClockedInStatus
+                                                      ? const Color(0xFF2E7D32)
+                                                      : Colors.grey.shade700,
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w600,
                                                 ),
@@ -3378,7 +3478,8 @@ care_plans!care_plans_client_id_fkey(
 // Simple widget to show live duration since start time
 class _LiveTimer extends StatefulWidget {
   final DateTime startTime;
-  const _LiveTimer({required this.startTime});
+  final TextStyle? style;
+  const _LiveTimer({required this.startTime, this.style});
 
   @override
   State<_LiveTimer> createState() => _LiveTimerState();
@@ -3416,6 +3517,12 @@ class _LiveTimerState extends State<_LiveTimer> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.style != null) {
+      return Text(
+        _formattedDuration,
+        style: widget.style,
+      );
+    }
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(

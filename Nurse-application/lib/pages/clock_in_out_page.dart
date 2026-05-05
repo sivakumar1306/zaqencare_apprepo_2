@@ -7,6 +7,8 @@ import 'time_tracking_page.dart';
 import '../widgets/custom_loading_screen.dart';
 import '../services/care_plan_service.dart';
 import 'package:intl/intl.dart';
+import 'package:geolocator/geolocator.dart';
+
 
 class ClockInOutPage extends StatefulWidget {
   final Employee employee;
@@ -31,6 +33,7 @@ class _ClockInOutPageState extends State<ClockInOutPage> {
   void initState() {
     super.initState();
     _loadData();
+    _requestLocationPermission();
   }
 
   Future<void> _loadData() async {
@@ -402,5 +405,95 @@ client:client_final!fk_shift_client(
     );
   }
 
+  Future<void> _requestLocationPermission() async {
+    LocationPermission permission = await Geolocator.checkPermission();
+    debugPrint('🔐 Current location permission: $permission');
 
+    // If permission is denied, request it
+    if (permission == LocationPermission.denied) {
+      // Show custom disclosure BEFORE system popup
+      final userAcceptedDisclosure = await _showLocationDisclosureDialog();
+      if (!userAcceptedDisclosure) {
+        debugPrint('❌ User rejected location disclosure');
+        _showSnackBar('Location access is required to use this feature.',
+            isError: true);
+        return;
+      }
+
+      permission = await Geolocator.requestPermission();
+      debugPrint('🔐 Requested permission result: $permission');
+    }
+
+    // Check if still denied or denied forever
+    if (permission == LocationPermission.denied) {
+      debugPrint('❌ Location permission denied');
+      _showSnackBar('Location permission denied', isError: true);
+      return;
+    }
+
+    if (permission == LocationPermission.deniedForever) {
+      debugPrint('❌ Location permission denied forever');
+      _showSnackBar(
+          'Location permission denied forever. Please enable in settings.',
+          isError: true);
+      return;
+    }
+
+    // Permission is granted (whileInUse or always)
+    debugPrint('✅ Location permission granted: $permission');
+  }
+
+  Future<bool> _showLocationDisclosureDialog() async {
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => AlertDialog(
+            title: const Text('Location Access Required'),
+            content: const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'ZaqenCare uses your location while you use the app to:',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: 12),
+                Text('• verify clock-in / clock-out location'),
+                Text('• calculate travel logs between shifts'),
+                Text('• ensure shift compliance and geofence validation'),
+                SizedBox(height: 16),
+                Text(
+                  'Your location is collected only while using the app and is not shared with third parties.',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(context, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Color(0xFF1A73E8),
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Continue'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  void _showSnackBar(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Colors.red : Colors.green,
+      ),
+    );
+  }
 }

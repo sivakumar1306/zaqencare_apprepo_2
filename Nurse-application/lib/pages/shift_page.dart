@@ -8,6 +8,7 @@ import '../widgets/tasks_dialog.dart';
 import '../widgets/custom_loading_screen.dart';
 import 'block_slots_screen.dart';
 import '../widgets/shift_card_widgets.dart';
+import 'client_details_screen.dart';
 
 class ShiftPage extends StatefulWidget {
   final Employee employee;
@@ -587,7 +588,20 @@ class _ShiftPageState extends State<ShiftPage> {
           builder: (context) => TasksDialog(shift: shift),
         );
       },
-      onViewDetails: () => _showShiftDetails(shift, Theme.of(context)),
+      onViewDetails: shift.clientId != null
+          ? () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ClientDetailsScreen(
+                    clientId: shift.clientId!,
+                    shiftNotes: shift.notes,
+                    skills: shift.skills,
+                    progressNotes: shift.shiftProgressNote,
+                    serviceInstructions: shift.serviceInstructions,
+                  ),
+                ),
+              )
+          : null,
     );
   }
 
@@ -751,188 +765,6 @@ class _ShiftPageState extends State<ShiftPage> {
           ),
         ),
       ],
-    );
-  }
-
-  void _showShiftDetails(Shift shift, ThemeData theme) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFFE8F0EE),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: 0.6,
-        minChildSize: 0.4,
-        maxChildSize: 0.9,
-        expand: false,
-        builder: (context, scrollController) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-          child: Column(
-            children: [
-              // Drag Handle
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade300,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 24),
-
-              // Title
-              const Text(
-                'Shift Details',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1A1A2E),
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // Status Badge
-              _buildStatusTag(shift.statusDisplayText, shift.statusColor),
-              const SizedBox(height: 40),
-
-              // Scrollable Details
-              Expanded(
-                child: ListView(
-                  controller: scrollController,
-                  children: [
-                    _buildDetailItem('Client Name', shift.clientName ?? 'N/A'),
-                    const SizedBox(height: 24),
-                    _buildDetailItem('Phone Number', shift.client?.phoneMain ?? 'Not provided'),
-                    const SizedBox(height: 24),
-                    _buildDetailItem('Location', shift.clientLocation ?? 'N/A'),
-                    const SizedBox(height: 24),
-                    _buildDetailItem('Service Type', shift.clientServiceType ?? 'N/A'),
-                    const SizedBox(height: 24),
-                    _buildDetailItem('Skills Required', shift.skills ?? 'None specified'),
-                    if (shift.notes?.isNotEmpty ?? false) ...[
-                      const SizedBox(height: 24),
-                      _buildDetailItem('Notes', shift.notes!),
-                    ],
-                    if (shift.shiftProgressNote?.isNotEmpty ?? false) ...[
-                      const SizedBox(height: 24),
-                      _buildDetailItem('Progress Note', shift.shiftProgressNote!),
-                    ],
-                  ],
-                ),
-              ),
-
-              // Close Button
-              Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 12),
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 56,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1A73E8),
-                      foregroundColor: Colors.white,
-                      elevation: 4,
-                      shadowColor: Colors.black.withOpacity(0.2),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                    ),
-                    child: const Text(
-                      'Close',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDetailItem(String label, String value) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: Colors.grey.shade600,
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: const TextStyle(
-            color: Color(0xFF1A1A2E),
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Divider(color: Colors.grey.shade300, thickness: 0.8),
-      ],
-    );
-  }
-
-  Widget _buildStatusTag(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withOpacity(0.4), width: 1.2),
-      ),
-      child: Text(
-        text.toUpperCase(),
-        style: TextStyle(
-          color: color,
-          fontWeight: FontWeight.w900,
-          fontSize: 12,
-          letterSpacing: 0.5,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildInfoChip(
-      String label, String value, Color bgColor, Color textColor) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 16),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: textColor.withOpacity(0.8),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w900,
-              color: textColor,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

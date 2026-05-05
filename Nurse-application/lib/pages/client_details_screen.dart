@@ -6,8 +6,18 @@ import '../services/care_plan_service.dart';
 class ClientDetailsScreen extends StatefulWidget {
   final int clientId;
   final String? shiftNotes;
+  final String? skills;
+  final String? progressNotes;
+  final String? serviceInstructions;
 
-  const ClientDetailsScreen({super.key, required this.clientId, this.shiftNotes});
+  const ClientDetailsScreen({
+    super.key,
+    required this.clientId,
+    this.shiftNotes,
+    this.skills,
+    this.progressNotes,
+    this.serviceInstructions,
+  });
 
   @override
   State<ClientDetailsScreen> createState() => _ClientDetailsScreenState();
@@ -138,10 +148,18 @@ class _ClientDetailsScreenState extends State<ClientDetailsScreen> {
                 const SizedBox(height: 24),
                 _buildDetailsRow('Service Type', serviceType),
                 const SizedBox(height: 24),
-                _buildDetailsRow('Skills Required', 'None specified'),
+                _buildDetailsRow('Skills Required', widget.skills ?? 'None specified'),
                 if (widget.shiftNotes?.isNotEmpty ?? false) ...[
                   const SizedBox(height: 24),
                   _buildDetailsRow('Notes', widget.shiftNotes!),
+                ],
+                if (widget.serviceInstructions?.isNotEmpty ?? false) ...[
+                  const SizedBox(height: 24),
+                  _buildDetailsRow('Service Instructions', widget.serviceInstructions!),
+                ],
+                if (widget.progressNotes?.isNotEmpty ?? false) ...[
+                  const SizedBox(height: 24),
+                  _buildDetailsRow('Progress Note', widget.progressNotes!),
                 ],
               ],
             ),
