@@ -34,8 +34,8 @@ class IndividualShiftCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final statusColor = shift.statusColor;
     final statusText = shift.statusDisplayText;
-    final formattedDate = shift.clockFormattedDate;
-    final timeRangeWithDuration = shift.clockFormattedTimeRangeWithDuration;
+    final formattedDate = shift.scheduledFormattedDate;
+    final timeRangeWithDuration = shift.scheduledTimeRangeWithDuration;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 24),

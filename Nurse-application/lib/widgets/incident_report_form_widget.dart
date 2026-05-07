@@ -5,7 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:typed_data';
 import '../main.dart';
 import '../services/session.dart';
-import '../services/email_service.dart';
+import '../services/report_service.dart';
 
 class IncidentReportFormWidget extends StatefulWidget {
   const IncidentReportFormWidget({super.key});
@@ -200,16 +200,18 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
       print("SESSION USER ID: ${supabase.auth.currentUser?.id}");
       print("EMP ID BEING SENT: $empId");
 
-      String val(TextEditingController c) {
+      String? val(TextEditingController c) {
         final text = c.text.trim();
-        return text.isEmpty ? 'N/A' : text;
+        if (text.isEmpty || text.toUpperCase() == 'N/A' || text == 'Not Provided') {
+          return null;
+        }
+        return text;
       }
 
       final fullName = await SessionManager.getFullName();
-      final reporterName = fullName.isEmpty ? 'N/A' : fullName;
+      final reporterName = fullName.isEmpty ? null : fullName;
 
       final data = {
-        'emp_id': empId,
         'job_title': val(_jobTitleController),
         'work_location': val(_locationController),
         'supervisor_name': val(_supervisorReportedToController),
@@ -236,71 +238,33 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
         'workers': val(_workersController),
         'clients': val(_clientsController),
         'others': val(_othersController),
-        'withness_name': val(_witnessNameController),
+        'witness_name': val(_witnessNameController),
         'witness_job_title': val(_witnessTitleController),
         'witness_contact': val(_witnessContactController),
         'witness_statement': val(_whatStatedController),
         'personal_observation': val(_personalObservationController),
         'injuries': val(_injuryDetailsController),
         'reporter_signature': _uploadedSignatureUrl != null ? {'url': _uploadedSignatureUrl} : null,
-        'status': 'Submitted',
+        'status': 'submitted',
         'created_at': DateTime.now().toIso8601String(),
       };
 
-      // Insert into Supabase with .select()
-      final response = await supabase.from('incident_reports').insert(data).select();
-      
-      print("🚀 Incident Insert Result: $response");
-      debugPrint('✅ Incident report successfully inserted into Supabase');
-
-      // Send email notification
-      final emailSent = await EmailService.sendIncidentReportEmail(
-        incidentDate: _incidentDate != null ? DateFormat('yyyy-MM-dd').format(_incidentDate!) : 'N/A',
-        incidentTime: _incidentTime != null ? '${_incidentTime!.hour.toString().padLeft(2, '0')}:${_incidentTime!.minute.toString().padLeft(2, '0')}' : 'N/A',
-        location: val(_locationController),
-        description: _incidentDescriptionController.text
-            .trim(), // Send cleaner main description to email, extras in separate args
-        sequenceOfEvents: _sequenceController.text.trim(),
-        immediateActions: _immediateActionsController.text.trim(),
-        clientCondition: _clientConditionController.text.trim(),
-        medicalAttentionRequired: _medicalAttentionRequired,
-        // Detailed fields
-        jobTitle: _jobTitleController.text.trim(),
-        telephone: _telephoneController.text.trim(),
-        email: _emailController.text.trim(),
-        supervisorReportedTo: _supervisorReportedToController.text.trim(),
-        dateReported: _dateReported != null
-            ? DateFormat('yyyy-MM-dd').format(_dateReported!)
-            : 'N/A',
-        timeReported: _timeReported != null
-            ? (mounted ? _timeReported!.format(context) : 'N/A')
-            : 'N/A',
-        workersInvolved: _workersController.text.trim(),
-        clientsInvolved: _clientsController.text.trim(),
-        othersInvolved: _othersController.text.trim(),
-        witnessName: _witnessNameController.text.trim(),
-        witnessTitle: _witnessTitleController.text.trim(),
-        witnessContact: _witnessContactController.text.trim(),
-        whoReported: _whoReportedController.text.trim(),
-        whatStated: _whatStatedController.text.trim(),
-        personalObs: _personalObservationController.text.trim(),
-        painDiscomfort: _painExpressed ? 'Yes' : 'No',
-        injuryDetails: _injuryDetailsController.text.trim(),
-        hazards: _environmentalHazards ? 'Yes' : 'No',
-        whoInformed: _whoInformedController.text.trim(),
-        signatureUrl: _uploadedSignatureUrl,
-        signatureImage: _signatureImage,
+      // Use ReportService to submit the report via Edge Function
+      final success = await ReportService.submitReport(
+        type: 'incident',
+        empId: empId,
+        data: data,
       );
 
       if (mounted) {
-        if (emailSent) {
-          context.showSnackBar('✅ Incident report submitted & email sent');
+        if (success) {
+          context.showSnackBar('✅ Incident report submitted successfully');
         } else {
-          context.showSnackBar('⚠️ Report saved but failed to send email');
+          context.showSnackBar('❌ Failed to submit report', isError: true);
         }
       }
 
-      _resetForm();
+      if (success) _resetForm();
     } catch (e) {
       if (mounted) {
         context.showSnackBar('❌ Failed to submit report: $e', isError: true);

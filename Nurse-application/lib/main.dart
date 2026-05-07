@@ -8,6 +8,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'providers/theme_provider.dart';
 import 'pages/splash_page.dart';
 import 'services/session.dart';
+import 'package:timezone/data/latest.dart' as tz;
 
 
 /// ✅ Global Supabase client
@@ -40,6 +41,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  tz.initializeTimeZones();
 
   debugPrint('🏁 Starting Initialization...');
 

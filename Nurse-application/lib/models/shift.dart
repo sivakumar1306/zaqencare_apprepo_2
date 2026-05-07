@@ -70,8 +70,8 @@ class Shift {
       empId: parseBigInt(json['emp_id']),
       clientId: parseBigInt(json['client_id']),
       shiftStatus: json['shift_status']?.toString(),
-      shiftStartTime: json['shift_start_time']?.toString(),
-      shiftEndTime: json['shift_end_time']?.toString(),
+      shiftStartTime: (json['shift_start_time'] ?? json['start_time'])?.toString(),
+      shiftEndTime: (json['shift_end_time'] ?? json['end_time'])?.toString(),
       clockIn: json['clock_in'] != null
           ? DateTime.parse(json['clock_in'].toString())
           : null,
@@ -370,6 +370,31 @@ class Shift {
     return '$formattedStartTime - $formattedEndTime';
   }
 
+  /// Formatted duration from scheduled shiftStartTime / shiftEndTime.
+  String get scheduledFormattedDuration {
+    final start = _parseTimeAny(shiftStartTime);
+    final end = _parseTimeAny(shiftEndTime);
+    if (start == null || end == null) return '';
+
+    Duration diff = end.difference(start);
+    if (diff.isNegative) {
+      diff = end.add(const Duration(days: 1)).difference(start);
+    }
+
+    final hours = diff.inHours;
+    final minutes = diff.inMinutes.remainder(60);
+    return '${hours}h ${minutes}m';
+  }
+
+  /// Combined scheduled time range + duration.
+  /// Example: "07:00 AM - 08:00 AM (1h 0m)"
+  String get scheduledTimeRangeWithDuration {
+    final range = formattedTimeRange;
+    final duration = scheduledFormattedDuration;
+    if (duration.isEmpty || duration == '0h 0m') return range;
+    return '$range ($duration)';
+  }
+
   // ─── Clock-in / Clock-out timestamp getters ────────────────────────────
   // These use the actual clock_in / clock_out timestamps from Supabase.
   // Falls back to the scheduled start/end times for shifts not yet clocked.
@@ -388,12 +413,8 @@ class Shift {
     return null;
   }
 
-  /// Formatted date from clock_in timestamp.
-  /// Example: "Friday, Mar 27, 2026" or "Today, Mar 27"
-  String get clockFormattedDate {
-    if (clockIn != null) {
-      return ShiftDateHelpers.formatDate(clockIn!.toIso8601String());
-    }
+  /// Formatted date from scheduled 'date' field.
+  String get scheduledFormattedDate {
     if (date != null) {
       return ShiftDateHelpers.formatDateFromDateString(date);
     }
@@ -401,6 +422,15 @@ class Shift {
       return ShiftDateHelpers.formatDate(shiftStartTime);
     }
     return '';
+  }
+
+  /// Formatted date from clock_in timestamp.
+  /// Example: "Friday, Mar 27, 2026" or "Today, Mar 27"
+  String get clockFormattedDate {
+    if (clockIn != null) {
+      return ShiftDateHelpers.formatDate(clockIn!.toIso8601String());
+    }
+    return scheduledFormattedDate;
   }
 
   /// Formatted time range from actual clock_in / clock_out.

@@ -26,7 +26,28 @@ class _InjuryReportFormState extends State<InjuryReportForm> {
   String? _selectedStatus;
 
   final List<String> _severityOptions = ['Low', 'Moderate', 'High', 'Critical'];
-  final List<String> _statusOptions = ['Pending', 'Investigating', 'Resolved'];
+  final List<String> _statusOptions = [
+    'draft',
+    'submitted',
+    'reviewed',
+    'rtw_initiated',
+    'closed',
+    'manager_reviewed',
+  ];
+
+  String _formatStatus(String status) {
+    switch (status) {
+      case 'rtw_initiated':
+        return 'RTW Initiated';
+      case 'manager_reviewed':
+        return 'Manager Reviewed';
+      default:
+        return status.isNotEmpty
+            ? status[0].toUpperCase() + status.substring(1)
+            : status;
+    }
+  }
+
 
   bool _isSubmitting = false;
 
@@ -435,7 +456,10 @@ class _InjuryReportFormState extends State<InjuryReportForm> {
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
       ),
       items: options
-          .map((option) => DropdownMenuItem(value: option, child: Text(option)))
+          .map((option) => DropdownMenuItem(
+                value: option,
+                child: Text(_formatStatus(option)),
+              ))
           .toList(),
       onChanged: onChanged,
       validator: (value) =>

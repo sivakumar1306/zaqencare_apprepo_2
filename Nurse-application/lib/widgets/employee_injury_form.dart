@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:signature/signature.dart';
 import '../main.dart';
 import '../services/session.dart';
-import '../services/email_service.dart';
+import '../services/report_service.dart';
 
 class EmployeeInjuryForm extends StatefulWidget {
   const EmployeeInjuryForm({super.key});
@@ -185,22 +185,24 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
 
       final bodyPartsList =
           _bodyParts.entries.where((e) => e.value).map((e) => e.key).toList();
-      final bodyPartsMap = <String, dynamic>{for (var e in bodyPartsList) e: true};
+      Map<String, dynamic>? bodyPartsMap = bodyPartsList.isEmpty ? null : {for (var e in bodyPartsList) e: true};
       
-      if (_otherBodyPartController.text.trim().isNotEmpty) {
+      if (bodyPartsMap != null && _otherBodyPartController.text.trim().isNotEmpty) {
         bodyPartsMap['Other_Details'] = _otherBodyPartController.text.trim();
       }
 
-      String _val(TextEditingController c) {
+      String? _val(TextEditingController c) {
         final text = c.text.trim();
-        return text.isEmpty ? 'N/A' : text;
+        if (text.isEmpty || text.toUpperCase() == 'N/A' || text == 'Not Provided') {
+          return null;
+        }
+        return text;
       }
 
       final fullName = await SessionManager.getFullName();
-      final reporterName = fullName.isEmpty ? 'N/A' : fullName;
+      final reporterName = fullName.isEmpty ? null : fullName;
 
       final data = {
-        'emp_id': empId,
         'date': _injuryDate != null ? DateFormat('yyyy-MM-dd').format(_injuryDate!) : DateFormat('yyyy-MM-dd').format(DateTime.now()), // required 'date' field
         'injury_date': _injuryDate != null ? DateFormat('yyyy-MM-dd').format(_injuryDate!) : null,
         'injury_time': _injuryTime != null ? '${_injuryTime!.hour.toString().padLeft(2, '0')}:${_injuryTime!.minute.toString().padLeft(2, '0')}:00' : null,
@@ -228,52 +230,26 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
         'emp_email': _val(_employeeEmailController),
         'emp_address': _val(_employeeAddressController),
         'reported_to_supervisor_name': _val(_supervisorReportedToController),
-        'status': 'Submitted',
+        'status': 'submitted',
         'created_at': DateTime.now().toIso8601String(),
       };
 
-      // Insert into Supabase with .select()
-      final response = await supabase.from('injury_reports').insert(data).select();
-      
-      print("🚀 Injury Insert Result: $response");
-      debugPrint('✅ Injury report successfully inserted into Supabase');
-
-      final emailSent = await EmailService.sendInjuryReportEmail(
-        injuryDate: _injuryDate != null ? DateFormat('yyyy-MM-dd').format(_injuryDate!) : 'N/A',
-        injuryTime: _injuryTime != null
-            ? (mounted ? _injuryTime!.format(context) : 'N/A')
-            : 'N/A',
-        program: _val(_programController),
-        description: _val(_descriptionController),
-        bodyParts: bodyPartsList,
-        medicalAttentionRequired: _medicalAttentionRequired,
-        signatureImage: _signatureImage,
-        // Detailed fields
-        supervisorReportedTo: _supervisorReportedToController.text.trim(),
-        dateReported: _dateReported != null
-            ? DateFormat('yyyy-MM-dd').format(_dateReported!)
-            : 'N/A',
-        employeeName: _employeeNameController.text.trim(),
-        employeePhone: _employeePhoneController.text.trim(),
-        timeLeftWork: _timeLeftWork != null
-            ? (mounted ? _timeLeftWork!.format(context) : 'N/A')
-            : 'N/A',
-        location: _locationController.text.trim(),
-        clientInvolved: _clientInvolvedController.text.trim(),
-        witnessName: _witnessNameController.text.trim(),
-        hcpDetails: _medicalAttentionRequired
-            ? "Name: ${_hcpNameController.text}\nAddress: ${_hcpAddressController.text}\nPhone: ${_hcpPhoneController.text}"
-            : "N/A",
+      // Use ReportService to submit the report via Edge Function
+      final success = await ReportService.submitReport(
+        type: 'injury',
+        empId: empId,
+        data: data,
       );
 
       if (mounted) {
-        if (emailSent) {
-          context.showSnackBar('✅ Report submitted & email sent');
+        if (success) {
+          context.showSnackBar('✅ Injury report submitted successfully');
         } else {
-          context.showSnackBar('⚠️ Saved but email failed');
+          context.showSnackBar('❌ Failed to submit report', isError: true);
         }
       }
-      _resetForm();
+      
+      if (success) _resetForm();
     } catch (e) {
       if (mounted) context.showSnackBar('❌ Error: $e', isError: true);
     } finally {

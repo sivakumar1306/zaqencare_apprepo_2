@@ -16,8 +16,8 @@ android {
     applicationId = "com.nursetracker.app"
     minSdk = flutter.minSdkVersion
     targetSdk = 36
-    versionCode = 37
-    versionName = "2.0.37"
+    versionCode = 39
+    versionName = "2.0.39"
 }
 
 

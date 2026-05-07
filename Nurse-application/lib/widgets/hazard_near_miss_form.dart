@@ -5,7 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:typed_data';
 import '../main.dart';
 import '../services/session.dart';
-import '../services/email_service.dart';
+import '../services/report_service.dart';
 
 class HazardNearMissForm extends StatefulWidget {
   const HazardNearMissForm({super.key});
@@ -149,9 +149,12 @@ class _HazardNearMissFormState extends State<HazardNearMissForm> {
     }
   }
 
-  String _val(TextEditingController c) {
+  String? _val(TextEditingController c) {
     final text = c.text.trim();
-    return text.isEmpty ? 'N/A' : text;
+    if (text.isEmpty || text.toUpperCase() == 'N/A' || text == 'Not Provided') {
+      return null;
+    }
+    return text;
   }
 
   Future<void> _submitForm() async {
@@ -180,10 +183,9 @@ class _HazardNearMissFormState extends State<HazardNearMissForm> {
       }
 
       final fullName = await SessionManager.getFullName();
-      final reporterName = fullName.isEmpty ? 'N/A' : fullName;
+      final reporterName = fullName.isEmpty ? null : fullName;
 
       final data = {
-        'emp_id': empId,
         'reported_date': _reportedDate != null ? DateFormat('yyyy-MM-dd').format(_reportedDate!) : DateFormat('yyyy-MM-dd').format(DateTime.now()),
         'reported_time': _reportedTime != null 
           ? '${_reportedTime!.hour.toString().padLeft(2, '0')}:${_reportedTime!.minute.toString().padLeft(2, '0')}:00' 
@@ -193,8 +195,8 @@ class _HazardNearMissFormState extends State<HazardNearMissForm> {
         'incident_location': _val(_locationController),
         'documented_on_hazard_board': _documentedOnBoard,
         'delay_reason': _val(_reasonForDelayController),
-        'hazard_rating': _hazardRating ?? 'N/A',
-        'hazard_types': _selectedHazardTypes.isEmpty ? ['N/A'] : _selectedHazardTypes,
+        'hazard_rating': _hazardRating,
+        'hazard_types': _selectedHazardTypes.isEmpty ? null : _selectedHazardTypes,
         'hazard_statement': _val(_hazardStatementController),
         'hazard_details': _val(_hazardStatementController),
         'immediate_action': _val(_immediateActionController),
@@ -207,53 +209,26 @@ class _HazardNearMissFormState extends State<HazardNearMissForm> {
         'witness_statement': _val(_witnessRemarksController),
         'reporter_signature': _uploadedSignatureUrl != null ? {'url': _uploadedSignatureUrl} : null,
         'reporter_name': reporterName,
-        'status': 'Submitted',
+        'status': 'submitted',
         'created_at': DateTime.now().toIso8601String(),
       };
 
-      // Insert into Supabase
-      final response = await supabase.from('hazard_near_miss_reports').insert(data).select();
-      
-      print("🚀 Hazard Insert Result: $response");
-      debugPrint('✅ Hazard report successfully inserted into Supabase');
-
-      // Send email notification (passing distinct fields for better formatting)
-      final emailSent = await EmailService.sendHazardReportEmail(
-        incidentDate: _incidentDate != null ? DateFormat('yyyy-MM-dd').format(_incidentDate!) : 'N/A',
-        incidentTime: _incidentTime != null ? '${_incidentTime!.hour.toString().padLeft(2, '0')}:${_incidentTime!.minute.toString().padLeft(2, '0')}' : 'N/A',
-        location: _val(_locationController),
-        hazardRating: _hazardRating ?? 'N/A',
-        hazardTypes: _selectedHazardTypes.isEmpty ? ['N/A'] : _selectedHazardTypes,
-        hazardStatement: _val(_hazardStatementController),
-        immediateAction: _val(_immediateActionController),
-        // New fields for email
-        telephone: _telephoneController.text.trim(),
-        supervisor: _supervisorController.text.trim(),
-        dateReported: _reportedDate != null
-            ? DateFormat('yyyy-MM-dd').format(_reportedDate!)
-            : 'N/A',
-        timeReported: _reportedTime != null
-            ? (mounted ? _reportedTime!.format(context) : 'N/A')
-            : 'N/A',
-        reasonForDelay: _reasonForDelayController.text.trim(),
-        involvedWorkers: _workersController.text.trim(),
-        involvedClients: _clientsController.text.trim(),
-        involvedOthers: _othersController.text.trim(),
-        witnessName: _witnessNameController.text.trim(),
-        witnessRemarks: _witnessRemarksController.text.trim(),
-        signatureUrl: _uploadedSignatureUrl,
-        signatureImage: _signatureImage,
+      // Use ReportService to submit the report via Edge Function
+      final success = await ReportService.submitReport(
+        type: 'hazard',
+        empId: empId,
+        data: data,
       );
 
       if (mounted) {
-        if (emailSent) {
-          context.showSnackBar('✅ Hazard report submitted & email sent');
+        if (success) {
+          context.showSnackBar('✅ Hazard report submitted successfully');
         } else {
-          context.showSnackBar('⚠️ Report saved but failed to send email');
+          context.showSnackBar('❌ Failed to submit report', isError: true);
         }
       }
 
-      _resetForm();
+      if (success) _resetForm();
     } catch (e) {
       if (mounted) {
         context.showSnackBar('❌ Failed to submit report: $e', isError: true);

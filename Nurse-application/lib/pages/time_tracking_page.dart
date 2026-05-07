@@ -15,6 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:nurse_tracking_app/services/session.dart';
 import 'package:nurse_tracking_app/services/directions_service.dart';
 import '../constants/tables.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 class TimeTrackingPage extends StatefulWidget {
   final Employee employee;
@@ -46,15 +47,36 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   DateTime? _childClockInUtc;
   DateTime? _standaloneClockInUtc;
 
+  // Helper to determine if a shift is active based on authoritative server status
+  bool _isShiftActuallyClockedIn(Shift? shift, String? logId) {
+    if (shift == null) return false;
+    final status = (shift.shiftStatus ?? '').toLowerCase().trim();
+    // Authoritative Server Status (Prioritized)
+    if (status == 'clocked in' || status == 'clocked_in' || status == 'active' || status == 'in_progress') return true;
+    if (status == 'clocked out' || status == 'clocked_out' || status == 'completed' || status == 'scheduled') return false;
+    // Supplemental: fallback to log existence
+    return logId != null;
+  }
+
+  // Helper to identify "closed" shifts that should not be eligible for active selection or tracking
+  bool _isShiftClosed(String? status) {
+    if (status == null) return false;
+    final s = status.toLowerCase().trim();
+    return s == 'clocked out' ||
+        s == 'clocked_out' ||
+        s == 'completed' ||
+        s == 'ended';
+  }
+
   // Computed state
   bool get _isParentClockedIn =>
-      _activeParentShift != null && _parentLogId != null;
+      _isShiftActuallyClockedIn(_activeParentShift, _parentLogId);
 
   bool get _isChildClockedIn =>
-      _activeChildShift != null && _childLogId != null;
+      _isShiftActuallyClockedIn(_activeChildShift, _childLogId);
 
   bool get _isStandaloneClockedIn =>
-      _activeStandaloneShift != null && _standaloneLogId != null;
+      _isShiftActuallyClockedIn(_activeStandaloneShift, _standaloneLogId);
 
   bool get _isClockedIn =>
       _isParentClockedIn || _isChildClockedIn || _isStandaloneClockedIn;
@@ -138,49 +160,83 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
             shift:shift(*)
           ''').eq('emp_id', empId).filter('clock_out_time', 'is', null);
 
-      if (logsResponse.isEmpty) return;
+      if (logsResponse.isNotEmpty) {
+        final List<Map<String, dynamic>> logs =
+            List<Map<String, dynamic>>.from(logsResponse);
 
-      final List<Map<String, dynamic>> logs =
-          List<Map<String, dynamic>>.from(logsResponse);
+        for (final log in logs) {
+          if (log['shift'] == null) continue;
 
-      for (final log in logs) {
-        if (log['shift'] == null) continue;
+          final shiftData = Map<String, dynamic>.from(log['shift']);
 
-        final shiftData = Map<String, dynamic>.from(log['shift']);
-
-        // Fetch full client details for the shift if needed
-        if (shiftData['client_id'] != null) {
-          final clientResponse = await supabase.from('client_final').select('''
-                *,
-                care_plans!care_plans_client_id_fkey(
+          // Fetch full client details for the shift if needed
+          if (shiftData['client_id'] != null) {
+            final clientResponse = await supabase.from('client_final').select('''
                   *,
-                  care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
-                )
-              ''').eq('id', shiftData['client_id']).maybeSingle();
-          if (clientResponse != null) {
-            shiftData['client'] = clientResponse;
+                  care_plans!care_plans_client_id_fkey(
+                    *,
+                    care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*)
+                  )
+                ''').eq('id', shiftData['client_id']).maybeSingle();
+            if (clientResponse != null) {
+              shiftData['client'] = clientResponse;
+            }
+          }
+
+          final shift = Shift.fromJson(shiftData);
+          final logId = log['id'].toString();
+          final clockInUtc = DateTime.parse(log['clock_in_time']);
+
+          setState(() {
+            if (shift.isStandalone) {
+              _activeStandaloneShift = shift;
+              _standaloneLogId = logId;
+              _standaloneClockInUtc = clockInUtc;
+            } else if (shift.isBlockChild) {
+              _activeChildShift = shift;
+              _childLogId = logId;
+              _childClockInUtc = clockInUtc;
+            } else if (shift.isBlock) {
+              _activeParentShift = shift;
+              _parentLogId = logId;
+              _parentClockInUtc = clockInUtc;
+            }
+          });
+        }
+      }
+      
+      // Fallback: If no open logs were found, check the shift table for authoritative statuses
+      if (_activeParentShift == null &&
+          _activeChildShift == null &&
+          _activeStandaloneShift == null) {
+        debugPrint(
+            '🔍 No active logs found. Falling back to authoritative shift table check...');
+
+        final fallbackResponse = await supabase
+            .from('shift')
+            .select('*, client:client_final!fk_shift_client(*)')
+            .eq('emp_id', empId)
+            .inFilter('shift_status',
+                ['Clocked in', 'clocked_in', 'active', 'in_progress'])
+            .order('shift_start_time', ascending: true);
+
+        if (fallbackResponse.isNotEmpty) {
+          final List<Map<String, dynamic>> fallbackShifts =
+              List<Map<String, dynamic>>.from(fallbackResponse);
+
+          for (final shiftData in fallbackShifts) {
+            final shift = Shift.fromJson(shiftData);
+            setState(() {
+              if (shift.isStandalone) {
+                _activeStandaloneShift = shift;
+              } else if (shift.isBlockChild) {
+                _activeChildShift = shift;
+              } else if (shift.isBlock) {
+                _activeParentShift = shift;
+              }
+            });
           }
         }
-
-        final shift = Shift.fromJson(shiftData);
-        final logId = log['id'].toString();
-        final clockInUtc = DateTime.parse(log['clock_in_time']);
-
-        setState(() {
-          if (shift.isStandalone) {
-            _activeStandaloneShift = shift;
-            _standaloneLogId = logId;
-            _standaloneClockInUtc = clockInUtc;
-          } else if (shift.isBlockChild) {
-            _activeChildShift = shift;
-            _childLogId = logId;
-            _childClockInUtc = clockInUtc;
-          } else if (shift.isBlock) {
-            _activeParentShift = shift;
-            _parentLogId = logId;
-            _parentClockInUtc = clockInUtc;
-          }
-        });
       }
 
       await _loadClientAndTasksForActiveShift();
@@ -289,14 +345,53 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
         } else if (rpcResponse is Map) {
           activeRpcShift = Shift.fromJson(rpcResponse as Map<String, dynamic>);
         }
-        debugPrint(
-            '🔥 RPC get_active_shift returned: ${activeRpcShift?.shiftId}');
+        
+        if (activeRpcShift != null) {
+          debugPrint('🔥 RESTORING STATE FROM RPC: shift_id=${activeRpcShift.shiftId}');
+          if (!mounted) return;
+          setState(() {
+            if (activeRpcShift!.isStandalone) {
+              _activeStandaloneShift = activeRpcShift;
+            } else if (activeRpcShift!.isBlockChild) {
+              _activeChildShift = activeRpcShift;
+              // Also find/set parent for context if possible
+            } else if (activeRpcShift!.isBlock) {
+              _activeParentShift = activeRpcShift;
+            }
+          });
+        }
       } catch (rpcErr) {
         debugPrint('⚠️ get_active_shift RPC failed (non-fatal): $rpcErr');
       }
 
       // 2. Load all shifts for today (always)
       _todayShifts = await fetchTodayShifts(empId);
+
+      // Cleanup: Clear any stale active state if the shift is now closed
+      if (_activeChildShift != null &&
+          _isShiftClosed(_activeChildShift?.shiftStatus)) {
+        debugPrint(
+            '🧹 Clearing stale closed child shift: ${_activeChildShift?.shiftId}');
+        _activeChildShift = null;
+        _childLogId = null;
+        _childClockInUtc = null;
+      }
+      if (_activeParentShift != null &&
+          _isShiftClosed(_activeParentShift?.shiftStatus)) {
+        debugPrint(
+            '🧹 Clearing stale closed parent shift: ${_activeParentShift?.shiftId}');
+        _activeParentShift = null;
+        _parentLogId = null;
+        _parentClockInUtc = null;
+      }
+      if (_activeStandaloneShift != null &&
+          _isShiftClosed(_activeStandaloneShift?.shiftStatus)) {
+        debugPrint(
+            '🧹 Clearing stale closed standalone shift: ${_activeStandaloneShift?.shiftId}');
+        _activeStandaloneShift = null;
+        _standaloneLogId = null;
+        _standaloneClockInUtc = null;
+      }
 
       // 3. Handle specific schedule selection if passed
       if (widget.scheduleId != null && _activeShift == null) {
@@ -310,7 +405,7 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
             }
           }
 
-          if (selected != null) {
+          if (selected != null && !_isShiftClosed(selected.shiftStatus)) {
             if (selected.isStandalone) {
               _activeStandaloneShift = selected;
             } else if (selected.isBlock && !selected.isBlockChild) {
@@ -352,8 +447,9 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
 
       // 4. Default top-level selection if none active
       if (_activeShift == null && _todayShifts.isNotEmpty) {
-        final topLevelShifts =
-            _todayShifts.where((s) => (s.isBlock && !s.isBlockChild)).toList();
+        final topLevelShifts = _todayShifts
+            .where((s) => (s.isBlock && !s.isBlockChild) && !_isShiftClosed(s.shiftStatus))
+            .toList();
 
         if (topLevelShifts.isNotEmpty) {
           _activeParentShift = topLevelShifts.first;
@@ -924,8 +1020,8 @@ care_plans!care_plans_client_id_fkey(
     _outsideGeofenceCount = 0;
     if (_permissionDenied) return;
 
-    if (_activeShift == null) {
-      debugPrint('❌ Cannot clock in: active shift is NULL');
+    if (_activeShift == null || _isShiftClosed(_activeShift?.shiftStatus)) {
+      debugPrint('❌ Cannot auto clock-in: active shift is NULL or CLOSED');
       return;
     }
 
@@ -1668,6 +1764,21 @@ care_plans!care_plans_client_id_fkey(
     final shiftToClock = _activeShift;
     if (shiftToClock == null || _manualClockingIn) return;
 
+    // Safety Guard: Check if shift is already active on the server
+    String? currentLogId;
+    if (shiftToClock.isStandalone) {
+      currentLogId = _standaloneLogId;
+    } else if (shiftToClock.isBlockChild) {
+      currentLogId = _childLogId;
+    } else if (shiftToClock.isBlock) {
+      currentLogId = _parentLogId;
+    }
+
+    if (_isShiftActuallyClockedIn(shiftToClock, currentLogId)) {
+      debugPrint('Clock-in ignored: shift already active');
+      return;
+    }
+
     setState(() => _manualClockingIn = true);
 
     try {
@@ -2067,42 +2178,69 @@ care_plans!care_plans_client_id_fkey(
           .single();
 
       final raw = response['progress_notes'];
-      Map<String, dynamic> progressNotes;
+      List<Map<String, dynamic>> existingNotes = [];
 
-      if (raw == null) {
-        progressNotes = {};
-      } else if (raw is Map) {
-        progressNotes = Map<String, dynamic>.from(raw);
-      } else if (raw is List) {
-        // Handle case where DB column is initialized as an empty array []
-        progressNotes = {};
-      } else {
-        debugPrint('Unexpected progress_notes type: ${raw.runtimeType}');
-        progressNotes = {};
+      // Normalize: handle null, List, Map (old format), or JSON String
+      if (raw != null) {
+        try {
+          if (raw is List) {
+            for (var item in raw) {
+              if (item is Map) existingNotes.add(Map<String, dynamic>.from(item));
+            }
+          } else if (raw is Map) {
+            // Flatten old date-keyed Map format
+            for (var val in raw.values) {
+              if (val is List) {
+                for (var item in val) {
+                  if (item is Map) existingNotes.add(Map<String, dynamic>.from(item));
+                }
+              }
+            }
+          } else if (raw is String) {
+            final decoded = jsonDecode(raw);
+            if (decoded is List) {
+              for (var item in decoded) {
+                if (item is Map) existingNotes.add(Map<String, dynamic>.from(item));
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('⚠️ ProgressNotes Normalization error: $e');
+        }
       }
 
-      // 2. Prepare new entry
-      final now = DateTime.now();
-      final dateKey = DateFormat('yyyy-MM-dd').format(now);
-      final timeStr = DateFormat('HH:mm').format(now);
+      // 2. Prepare new entry (Web Parity Format)
+      // America/Toronto timezone automatically handles DST (EST/EDT)
+      final toronto = tz.getLocation('America/Toronto');
+      final nowToronto = tz.TZDateTime.now(toronto);
+
+      // Format ISO string with correct offset (e.g., 2026-05-06T12:30:45-04:00)
+      final offset = nowToronto.timeZoneOffset;
+      final hours = offset.inHours.abs().toString().padLeft(2, '0');
+      final mins = (offset.inMinutes.abs() % 60).toString().padLeft(2, '0');
+      final sign = offset.isNegative ? '-' : '+';
+      final isoStr =
+          "${nowToronto.toIso8601String().substring(0, 19)}$sign$hours:$mins";
+
+      final authorName = await SessionManager.getFullName();
+      final authorDisplayName = (authorName.isEmpty || authorName == 'Nurse')
+          ? 'FLW Worker'
+          : authorName;
 
       final newEntry = {
+        'id': DateTime.now().millisecondsSinceEpoch,
         'note': noteText,
-        'time': timeStr,
-        'nurse_id': empId,
+        'date': isoStr,
+        'timestamp': isoStr,
+        'author': authorDisplayName,
       };
 
-      // 3. Update locally
-      if (!progressNotes.containsKey(dateKey)) {
-        progressNotes[dateKey] = [];
-      }
-      (progressNotes[dateKey] as List).add(newEntry);
+      // 3. Prepend and Overwrite
+      final updatedNotes = [newEntry, ...existingNotes];
+      debugPrint('📤 Sending progress_notes array: ${jsonEncode(updatedNotes)}');
 
-      debugPrint('📤 Sending final JSON: ${jsonEncode(progressNotes)}');
-
-      // 4. Update Supabase
       await supabase.from('client_final').update(
-          {'progress_notes': progressNotes}).eq('id', _activeClient!.id);
+          {'progress_notes': updatedNotes}).eq('id', _activeClient!.id);
 
       debugPrint('✅ Progress note updated successfully');
       _showSnackBar('Progress note saved');
@@ -2775,7 +2913,8 @@ care_plans!care_plans_client_id_fkey(
                             }()
                                 .map((shift) {
                               final isSelected =
-                                  _activeChildShift?.shiftId == shift.shiftId;
+                                  _activeChildShift?.shiftId == shift.shiftId &&
+                                      !_isShiftClosed(shift.shiftStatus);
                               final liveShift =
                                   isSelected ? _activeChildShift! : shift;
                               final status =
@@ -2864,7 +3003,7 @@ care_plans!care_plans_client_id_fkey(
                                         ),
                                       ),
                                       ElevatedButton(
-                                        onPressed: isSelected
+                                        onPressed: (isSelected || _isShiftClosed(status))
                                             ? null
                                             : () {
                                                 if (!_isParentClockedIn) {
@@ -2874,7 +3013,9 @@ care_plans!care_plans_client_id_fkey(
                                                   return;
                                                 }
                                                 setState(() {
-                                                  _activeChildShift = shift;
+                                                  if (!_isShiftClosed(shift.shiftStatus)) {
+                                                    _activeChildShift = shift;
+                                                  }
                                                 });
                                                 _loadClientAndTasksForActiveShift();
                                               },

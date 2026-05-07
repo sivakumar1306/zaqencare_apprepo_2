@@ -3,7 +3,7 @@ description: ZaqenCare - Hospital nurse tracking application with GPS and schedu
 
 publish_to: 'none'
 
-version: 2.0.0+37  # ← UPDATED
+version: 2.0.0+39  # ← UPDATED
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -44,6 +44,7 @@ dependencies:
 
   # Email
   mailer: ^6.0.1
+  timezone: ^0.9.4
 
 dev_dependencies:
   flutter_test:
