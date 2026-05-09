@@ -336,18 +336,13 @@ class _InjuryReportFormState extends State<InjuryReportForm> {
                                   onPressed: () async {
                                     final signature =
                                         await _signatureController.toPngBytes();
-                                    if (signature != null) {
-                                      setState(
-                                          () => _signatureImage = signature);
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          const SnackBar(
-                                              content:
-                                                  Text('Signature saved!')),
-                                        );
+                                      if (signature != null) {
+                                        setState(
+                                            () => _signatureImage = signature);
+                                        if (context.mounted) {
+                                          context.showSnackBar('Signature saved!');
+                                        }
                                       }
-                                    }
                                   },
                                 ),
                               ],

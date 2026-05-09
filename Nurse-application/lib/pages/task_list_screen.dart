@@ -3,6 +3,7 @@ import '../models/shift.dart';
 import '../models/employee.dart';
 import '../models/shift_task_model.dart';
 import '../services/care_plan_service.dart';
+import '../main.dart';
 
 /// ✅ TaskListScreen
 /// Displays all shift_tasks for a given shift with Done / Skip actions.
@@ -134,14 +135,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
   }
 
   void _showSnack(String msg, {bool isError = false}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(msg),
-        backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+    context.showSnackBar(msg, isError: isError);
   }
 
   // ─────────────────────────────────────────────

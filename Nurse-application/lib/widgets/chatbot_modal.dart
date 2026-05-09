@@ -9,6 +9,7 @@ import 'package:nurse_tracking_app/services/session.dart';
 import 'package:nurse_tracking_app/models/shift.dart';
 import 'package:signature/signature.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../main.dart';
 import '../data/faq_data.dart';
 import '../constants/tables.dart';
 
@@ -576,7 +577,7 @@ class _ChatbotModalState extends State<ChatbotModal> {
                                 final signature = await signatureController.toPngBytes();
                                 if (signature != null) {
                                   setDialogState(() => signatureImage = signature);
-                                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Signature saved!')));
+                                  if (context.mounted) context.showSnackBar('Signature saved!');
                                 }
                               }),
                             ],
@@ -624,18 +625,18 @@ class _ChatbotModalState extends State<ChatbotModal> {
                         : () async {
                             final reason = reasonController.text.trim();
                             if (selectedLeaveType == null) {
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                                  content: Text('Please select a leave type')));
+                              context.showSnackBar('Please select a leave type',
+                                  isError: true);
                               return;
                             }
                             if (reason.isEmpty) {
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                                  content: Text('Please provide a reason')));
+                              context.showSnackBar('Please provide a reason',
+                                  isError: true);
                               return;
                             }
                             if (signatureImage == null) {
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                                  content: Text('Please provide your signature')));
+                              context.showSnackBar('Please provide your signature',
+                                  isError: true);
                               return;
                             }
                             setDialogState(() => isSubmitting = true);
@@ -678,8 +679,7 @@ class _ChatbotModalState extends State<ChatbotModal> {
                             } catch (e) {
                               setDialogState(() => isSubmitting = false);
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Error: $e')));
+                                context.showSnackBar('Error: $e', isError: true);
                               }
                             }
                           },
@@ -1132,9 +1132,7 @@ class _ChatbotModalState extends State<ChatbotModal> {
     } catch (e) {
       debugPrint('Error submitting request: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
-        );
+        context.showSnackBar('Error: $e', isError: true);
       }
     } finally {
       if (mounted) {
@@ -1259,8 +1257,16 @@ class _ChatbotModalState extends State<ChatbotModal> {
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1A73E8), foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), elevation: 0),
                     onPressed: isSubmitting ? null : () async {
-                      if (selectedEndTime == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select end time'))); return; }
-                      if (signatureController.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please sign to confirm'))); return; }
+                      if (selectedEndTime == null) {
+                        context.showSnackBar('Please select end time',
+                            isError: true);
+                        return;
+                      }
+                      if (signatureController.isEmpty) {
+                        context.showSnackBar('Please sign to confirm',
+                            isError: true);
+                        return;
+                      }
                       final signature = await signatureController.toPngBytes();
                       if (signature == null) return;
                       _submitShiftChangeRequest(
@@ -1407,7 +1413,11 @@ class _ChatbotModalState extends State<ChatbotModal> {
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1A73E8), foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), elevation: 0),
                     onPressed: isSubmitting ? null : () async {
-                      if (signatureController.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please sign to confirm'))); return; }
+                      if (signatureController.isEmpty) {
+                        context.showSnackBar('Please sign to confirm',
+                            isError: true);
+                        return;
+                      }
                       final signature = await signatureController.toPngBytes();
                       if (signature == null) return;
                       String requestTypeCode = issueType == 'Client not home' ? 'client_not_home' : issueType == 'Client cancelled' ? 'client_cancelled' : 'other';

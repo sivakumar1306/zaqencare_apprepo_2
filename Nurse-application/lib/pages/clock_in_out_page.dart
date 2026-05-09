@@ -4,10 +4,12 @@ import '../models/employee.dart';
 import '../models/shift.dart';
 import '../main.dart';
 import 'time_tracking_page.dart';
+import 'shift_page.dart';
 import '../widgets/custom_loading_screen.dart';
 import '../services/care_plan_service.dart';
 import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
+import '../services/app_toast_service.dart';
 
 
 class ClockInOutPage extends StatefulWidget {
@@ -28,6 +30,7 @@ class _ClockInOutPageState extends State<ClockInOutPage> {
 
 
   Shift? _clockedInShift;
+  bool _showShiftListInsteadOfActiveSession = false;
 
   @override
   void initState() {
@@ -54,9 +57,13 @@ client:client_final!fk_shift_client(
 )
 ''')
           .eq('emp_id', widget.employee.empId)
-          .not('clock_in', 'is', null)
-          .filter('clock_out', 'is', null)
-          .order('clock_in', ascending: false)
+          .inFilter('shift_status', [
+            'Clocked in',
+            'clocked_in',
+            'active',
+            'in_progress'
+          ])
+          .order('shift_start_time', ascending: false)
           .limit(1)
           .maybeSingle();
 
@@ -92,8 +99,7 @@ client:client_final!fk_shift_client(
       debugPrint('Error loading clock in data: $e');
       if (mounted) {
         setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+        context.showSnackBar('Error: $e', isError: true);
       }
     }
   }
@@ -130,7 +136,7 @@ client:client_final!fk_shift_client(
     }
 
     // IF ALREADY CLOCKED IN, show active session to go to map
-    if (_clockedInShift != null) {
+    if (_clockedInShift != null && !_showShiftListInsteadOfActiveSession) {
       return Scaffold(
         backgroundColor: const Color(0xFFF5F7FA),
         appBar: AppBar(
@@ -229,6 +235,32 @@ client:client_final!fk_shift_client(
                       ],
                     ),
                     onPressed: () => _navigateToTracking(_clockedInShift!),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      side: BorderSide(color: Colors.grey.shade300),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _showShiftListInsteadOfActiveSession = true;
+                      });
+                    },
+                    child: Text(
+                      'Back to Shift List',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.grey.shade700,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -489,11 +521,10 @@ client:client_final!fk_shift_client(
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red : Colors.green,
-      ),
+    AppToast.show(
+      context,
+      message,
+      type: isError ? ToastType.error : ToastType.success,
     );
   }
 }

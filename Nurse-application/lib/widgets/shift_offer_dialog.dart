@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../models/shift_offer.dart';
 import '../services/shift_api_service.dart';
 import '../models/shift_offer_record.dart';
+import '../main.dart';
 
 /// Dialog for displaying shift offers with Accept/Reject UI
 class ShiftOfferDialog extends StatefulWidget {
@@ -45,18 +46,10 @@ class _ShiftOfferDialogState extends State<ShiftOfferDialog> {
 
     if (success) {
       // Show success message
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            response == ShiftOfferResponse.accepted
-                ? '✅ Shift accepted successfully!'
-                : '❌ Shift rejected',
-          ),
-          backgroundColor: response == ShiftOfferResponse.accepted
-              ? Colors.green
-              : Colors.orange,
-          duration: const Duration(seconds: 2),
-        ),
+      context.showSnackBar(
+        response == ShiftOfferResponse.accepted
+            ? '✅ Shift accepted successfully!'
+            : '❌ Shift rejected',
       );
 
       // Call callbacks
@@ -70,13 +63,8 @@ class _ShiftOfferDialogState extends State<ShiftOfferDialog> {
       Navigator.of(context).pop();
     } else {
       // Show error message
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('❌ Failed to send response. Please try again.'),
-          backgroundColor: Colors.red,
-          duration: Duration(seconds: 3),
-        ),
-      );
+      context.showSnackBar('❌ Failed to send response. Please try again.',
+          isError: true);
 
       setState(() {
         _isProcessing = false;

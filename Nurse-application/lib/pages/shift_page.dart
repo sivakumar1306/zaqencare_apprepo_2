@@ -170,13 +170,7 @@ class _ShiftPageState extends State<ShiftPage> {
       debugPrint('❌ ERROR loading shifts: $error');
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading shifts: $error'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        context.showSnackBar('Error loading shifts: $error', isError: true);
       }
 
       setState(() => _isLoading = false);

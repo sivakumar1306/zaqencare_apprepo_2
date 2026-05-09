@@ -9,7 +9,7 @@ import 'providers/theme_provider.dart';
 import 'pages/splash_page.dart';
 import 'services/session.dart';
 import 'package:timezone/data/latest.dart' as tz;
-
+import 'services/app_toast_service.dart';
 
 /// ✅ Global Supabase client
 late final SupabaseClient supabase;
@@ -164,10 +164,39 @@ Future<void> _initLocalNotifs() async {
     playSound: true,
   );
 
-  await localNotifs
-      .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>()
-      ?.createNotificationChannel(channel);
+  const AndroidNotificationChannel alertsChannel = AndroidNotificationChannel(
+    'shift_alerts_channel',
+    'Shift Alerts',
+    description: 'Notifications for shift reminders and alerts',
+    importance: Importance.max,
+    playSound: true,
+  );
+
+  final androidPlugin = localNotifs.resolvePlatformSpecificImplementation<
+      AndroidFlutterLocalNotificationsPlugin>();
+
+  await androidPlugin?.createNotificationChannel(channel);
+  await androidPlugin?.createNotificationChannel(alertsChannel);
+}
+
+/// ✅ Helper to send local notification
+Future<void> sendLocalNotification({
+  required int id,
+  required String title,
+  required String body,
+  String? payload,
+}) async {
+  const androidDetails = AndroidNotificationDetails(
+    'shift_alerts_channel',
+    'Shift Alerts',
+    channelDescription: 'Notifications for shift reminders and alerts',
+    importance: Importance.max,
+    priority: Priority.high,
+  );
+  const iosDetails = DarwinNotificationDetails();
+  const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+
+  await localNotifs.show(id, title, body, details, payload: payload);
 }
 
 /// ✅ Request notification permission & get FCM token
@@ -192,14 +221,10 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 extension ContextExtension on BuildContext {
   void showSnackBar(String message, {bool isError = false}) {
-    ScaffoldMessenger.of(this).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError
-            ? Theme.of(this).colorScheme.error
-            : Theme.of(this).colorScheme.primary,
-        behavior: SnackBarBehavior.floating,
-      ),
+    AppToast.show(
+      this,
+      message,
+      type: isError ? ToastType.error : ToastType.success,
     );
   }
 }

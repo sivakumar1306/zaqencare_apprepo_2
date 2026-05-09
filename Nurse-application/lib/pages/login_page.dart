@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
 import 'package:nurse_tracking_app/pages/dashboard_page.dart';
 import 'package:nurse_tracking_app/services/auth_service.dart';
+import '../main.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -21,9 +22,8 @@ class _LoginPageState extends State<LoginPage> {
     final password = _passwordController.text.trim();
 
     if (identifier.isEmpty || password.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter Employee ID/Email and password')),
-      );
+      context.showSnackBar('Please enter Employee ID/Email and password',
+          isError: true);
       return;
     }
 
@@ -35,26 +35,17 @@ class _LoginPageState extends State<LoginPage> {
 
       if (mounted) {
         if (result.success) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('✅ ${result.message}')),
-          );
+          context.showSnackBar('✅ ${result.message}');
           Navigator.of(context).pushReplacement(
             MaterialPageRoute(builder: (_) => const DashboardPage()),
           );
         } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('❌ ${result.message}'),
-              backgroundColor: Colors.redAccent,
-            ),
-          );
+          context.showSnackBar('❌ ${result.message}', isError: true);
         }
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('An unexpected error occurred: $e')),
-        );
+        context.showSnackBar('An unexpected error occurred: $e', isError: true);
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
