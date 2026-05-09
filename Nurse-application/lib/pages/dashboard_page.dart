@@ -57,13 +57,7 @@ class _DashboardPageState extends State<DashboardPage> {
         initializeShiftOfferSystem();
       } else {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Employee profile not found'),
-              backgroundColor: Theme.of(context).colorScheme.error,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          context.showSnackBar('Employee profile not found', isError: true);
         }
         setState(() {
           _isLoading = false;
@@ -71,13 +65,7 @@ class _DashboardPageState extends State<DashboardPage> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading profile: $error'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        context.showSnackBar('Error loading profile: $error', isError: true);
         setState(() {
           _isLoading = false;
         });
@@ -101,13 +89,7 @@ class _DashboardPageState extends State<DashboardPage> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error signing out: $error'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        context.showSnackBar('Error signing out: $error', isError: true);
       }
     }
   }
@@ -330,10 +312,8 @@ class _DashboardPageState extends State<DashboardPage> {
                     await launchUrl(launchUri);
                   } catch (e) {
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('Could not launch phone dialer')),
-                      );
+                      context.showSnackBar('Could not launch phone dialer',
+                          isError: true);
                     }
                   }
                 },

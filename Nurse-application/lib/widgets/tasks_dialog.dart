@@ -197,9 +197,7 @@ class _TasksDialogState extends State<TasksDialog> {
           setState(() {
             _tasks[index] = task;
           });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed to update task: $e')),
-          );
+          context.showSnackBar('Failed to update task: $e', isError: true);
         }
       }
     }
@@ -213,19 +211,12 @@ class _TasksDialogState extends State<TasksDialog> {
 
       if (mounted) {
         Navigator.of(context).pop(); // Close dialog
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Shift marked as Completed!'),
-            backgroundColor: Colors.green,
-          ),
-        );
+        context.showSnackBar('Shift marked as Completed!');
       }
     } catch (e) {
       debugPrint('Error completing shift: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to complete shift: $e')),
-        );
+        context.showSnackBar('Failed to complete shift: $e', isError: true);
       }
     }
   }

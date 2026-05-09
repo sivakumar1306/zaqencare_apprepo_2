@@ -103,18 +103,7 @@ class _ShiftOffersPageState extends State<ShiftOffersPage>
       debugPrint(stack.toString());
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading offers: $e'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 10),
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: _loadOffers,
-            ),
-          ),
-        );
+        context.showSnackBar('Error loading offers: $e', isError: true);
         setState(() => _isLoading = false);
       }
     }
@@ -523,19 +512,11 @@ class _ShiftOffersPageState extends State<ShiftOffersPage>
     );
     if (!mounted) return;
     if (success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Marketplace updated successfully'),
-          backgroundColor: const Color(0xFF1A73E8),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      context.showSnackBar('Marketplace updated successfully');
       _loadOffers();
     } else {
       setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to update marketplace'), backgroundColor: Colors.red, behavior: SnackBarBehavior.floating),
-      );
+      context.showSnackBar('Failed to update marketplace', isError: true);
     }
   }
 

@@ -530,9 +530,7 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
                             if (signature != null) {
                               setState(() => _signatureImage = signature);
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Signature captured!')),
-                                );
+                                context.showSnackBar('Signature captured!');
                               }
                             }
                           },

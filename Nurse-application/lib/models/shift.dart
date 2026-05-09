@@ -70,7 +70,8 @@ class Shift {
       empId: parseBigInt(json['emp_id']),
       clientId: parseBigInt(json['client_id']),
       shiftStatus: json['shift_status']?.toString(),
-      shiftStartTime: (json['shift_start_time'] ?? json['start_time'])?.toString(),
+      shiftStartTime:
+          (json['shift_start_time'] ?? json['start_time'])?.toString(),
       shiftEndTime: (json['shift_end_time'] ?? json['end_time'])?.toString(),
       clockIn: json['clock_in'] != null
           ? DateTime.parse(json['clock_in'].toString())

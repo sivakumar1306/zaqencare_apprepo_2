@@ -6,7 +6,7 @@ class ApiConfig {
   // -------------------------------------------------------------
 
   // 1. LOCAL DEVELOPMENT (YOUR PC + PHONE ON WIFI)
-  static const String _localIp = '192.168.0.7'; // Your PC's IP
+  static const String _localIp = '192.168.0.6'; // Your PC's IP
   static const String _localUrl = 'http://$_localIp:3000';
 
   // 2. ANDROID EMULATOR (SPECIAL GOOGLE IP)

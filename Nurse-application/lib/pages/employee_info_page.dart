@@ -46,13 +46,8 @@ class _EmployeeInfoPageState extends State<EmployeeInfoPage> {
       final empId = await SessionManager.getEmpId();
       if (empId == null) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Session expired. Please login again.'),
-              backgroundColor: Theme.of(context).colorScheme.error,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          context.showSnackBar('Session expired. Please login again.',
+              isError: true);
         }
         setState(() {
           _isLoading = false;
@@ -82,23 +77,11 @@ class _EmployeeInfoPageState extends State<EmployeeInfoPage> {
       });
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Profile updated successfully!'),
-            backgroundColor: Theme.of(context).colorScheme.primary,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        context.showSnackBar('Profile updated successfully!');
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error updating profile: $error'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        context.showSnackBar('Error updating profile: $error', isError: true);
         setState(() {
           _isLoading = false;
         });

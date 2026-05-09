@@ -2,6 +2,18 @@ const path = require('path');
 // Load .env from the parent directory (Nurse-application root)
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
+console.log("=== ENV CHECK ===");
+console.log("__dirname:", __dirname);
+console.log(
+  "DIRECTIONS_API_KEY:",
+  process.env.DIRECTIONS_API_KEY ? "FOUND" : "MISSING"
+);
+console.log(
+  "GOOGLE_MAPS_API_KEY:",
+  process.env.GOOGLE_MAPS_API_KEY ? "FOUND" : "MISSING"
+);
+console.log("=================");
+
 const express = require('express');
 const cors = require('cors');
 const geocodeRoutes = require('./routes/geocodeRoutes');
@@ -13,6 +25,11 @@ const PORT = process.env.PORT || 3000;
 app.use(cors()); // Enable CORS for all origins (Adjust for production security)
 app.use(express.json()); // Parse JSON request bodies
 
+app.use((req, res, next) => {
+  console.log(`📥 ${req.method} ${req.url} from ${req.ip}`);
+  next();
+});
+
 // Routes
 // Mounts the geocode routes at /api/geocode
 app.use('/api', geocodeRoutes);
@@ -22,6 +39,7 @@ app.use('/api', directionsRoutes);
 
 // Health Check Endpoint
 app.get('/health', (req, res) => {
+    console.log("✅ Health endpoint hit");
     res.json({
         status: 'OK',
         message: 'Geocoding Service is running',
