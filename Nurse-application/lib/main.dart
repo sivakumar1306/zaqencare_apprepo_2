@@ -7,6 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 
 import 'providers/theme_provider.dart';
 import 'pages/splash_page.dart';
+import 'pages/reset_password_page.dart'; // ← NEW
 import 'services/session.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'services/app_toast_service.dart';
@@ -90,7 +91,22 @@ class _AppRootState extends State<AppRoot> {
   void initState() {
     super.initState();
     _initMessaging();
+    _listenForPasswordRecovery(); // ← NEW
   }
+
+  // ── NEW: Listen for Supabase password-recovery deep link ─────────────────
+  void _listenForPasswordRecovery() {
+    Supabase.instance.client.auth.onAuthStateChange.listen((data) {
+      if (data.event == AuthChangeEvent.passwordRecovery) {
+        debugPrint('🔑 Password recovery event — navigating to reset page');
+        navigatorKey.currentState?.pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const ResetPasswordPage()),
+          (route) => false,
+        );
+      }
+    });
+  }
+  // ─────────────────────────────────────────────────────────────────────────
 
   Future<void> _initMessaging() async {
     try {
@@ -140,11 +156,9 @@ Future<void> _initLocalNotifs() async {
     const InitializationSettings(android: androidInit, iOS: iosInit),
     onDidReceiveNotificationResponse: (resp) async {
       debugPrint('🔔 Local Notification tapped: ${resp.payload}');
-      // Handle navigation if needed, e.g. based on payload (offersId)
     },
   );
 
-  // Request runtime permissions
   await localNotifs
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>()
@@ -155,12 +169,11 @@ Future<void> _initLocalNotifs() async {
           IOSFlutterLocalNotificationsPlugin>()
       ?.requestPermissions(alert: true, badge: true, sound: true);
 
-  // Create the notification channel (Android) to ensure sound/pop-up
   const AndroidNotificationChannel channel = AndroidNotificationChannel(
-    'shift_offers_channel', // id
-    'Shift Offers', // title
+    'shift_offers_channel',
+    'Shift Offers',
     description: 'Notifications for new shift offers',
-    importance: Importance.max, // Importance.max leads to heads-up notification
+    importance: Importance.max,
     playSound: true,
   );
 
