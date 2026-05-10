@@ -21,11 +21,9 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
   // PART 1: REPORT COMPLETED BY
   final _jobTitleController = TextEditingController();
   final _telephoneController = TextEditingController();
-  final _emailController =
-      TextEditingController(); // Optional as strictly likely auth email but good to ask
+  final _emailController = TextEditingController();
   final _supervisorReportedToController = TextEditingController();
-  final _locationController =
-      TextEditingController(); // Reuse for Work Location/Incident Location
+  final _locationController = TextEditingController();
 
   // Dates/Times
   DateTime? _dateReported;
@@ -35,8 +33,7 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
 
   // PART 2: INDIVIDUALS INVOLVED
   final _workersController = TextEditingController();
-  final _clientsController =
-      TextEditingController(); // Also doubles for "client involved"
+  final _clientsController = TextEditingController();
   final _othersController = TextEditingController();
 
   // Witnesses
@@ -44,37 +41,22 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
   final _witnessTitleController = TextEditingController();
   final _witnessContactController = TextEditingController();
 
-  // PART 3: STATEMENT OF INCIDENT (Detailed Questions)
-  // Maps to incident_description
-  final _incidentDescriptionController =
-      TextEditingController(); // "What was the incident?"
-  final _whoReportedController =
-      TextEditingController(); // "Who reported the incident?"
-  final _whatStatedController =
-      TextEditingController(); // "What exactly did they state?"
-  final _personalObservationController =
-      TextEditingController(); // "What did you personally see/hear/note?"
+  // PART 3: STATEMENT OF INCIDENT
+  final _incidentDescriptionController = TextEditingController();
+  final _whoReportedController = TextEditingController();
+  final _whatStatedController = TextEditingController();
+  final _personalObservationController = TextEditingController();
+  final _sequenceController = TextEditingController();
 
-  // Maps to sequence_of_events
-  final _sequenceController =
-      TextEditingController(); // "Sequence of events leading up to incident"
+  bool _painExpressed = false;
+  final _clientConditionController = TextEditingController();
 
-  // Maps to client_condition
-  bool _painExpressed = false; // "Did client express pain/discomfort?"
-  final _clientConditionController =
-      TextEditingController(); // "Client's condition (alert, injured...)"
+  final _immediateActionsController = TextEditingController();
+  final _whoInformedController = TextEditingController();
 
-  // Maps to immediate_actions
-  final _immediateActionsController =
-      TextEditingController(); // "Actions taken immediately"
-  final _whoInformedController = TextEditingController(); // "Who was informed?"
+  final _injuryDetailsController = TextEditingController();
 
-  // Maps to medical_attention_required (boolean + details separate if needed, usually boolean is enough but "Did anyone get hurt" is detail)
-  final _injuryDetailsController =
-      TextEditingController(); // "Did anyone get hurt or require medical attention details"
-
-  // Environmental Hazards
-  bool _environmentalHazards = false; // "Were there environmental hazards present?"
+  bool _environmentalHazards = false;
 
   // Signature
   final SignatureController _signatureController = SignatureController(
@@ -170,8 +152,10 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
   }
 
   Future<void> _submitForm() async {
-    print("SUBMITTING REPORT SESSION: ${Supabase.instance.client.auth.currentSession}");
     if (!_formKey.currentState!.validate()) return;
+
+    // FIX: double-submit guard
+    if (_isSubmitting) return;
 
     setState(() => _isSubmitting = true);
 
@@ -181,8 +165,8 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
         if (mounted) {
           context.showSnackBar('You must be logged in to submit a report.',
               isError: true);
+          setState(() => _isSubmitting = false);
         }
-        setState(() => _isSubmitting = false);
         return;
       }
 
@@ -194,15 +178,11 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
         }
       }
 
-      // Debug session info before insert
-      print("CURRENT USER: ${supabase.auth.currentUser}");
-      print("CURRENT SESSION: ${supabase.auth.currentSession}");
-      print("SESSION USER ID: ${supabase.auth.currentUser?.id}");
-      print("EMP ID BEING SENT: $empId");
-
       String? val(TextEditingController c) {
         final text = c.text.trim();
-        if (text.isEmpty || text.toUpperCase() == 'N/A' || text == 'Not Provided') {
+        if (text.isEmpty ||
+            text.toUpperCase() == 'N/A' ||
+            text == 'Not Provided') {
           return null;
         }
         return text;
@@ -215,8 +195,12 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
         'job_title': val(_jobTitleController),
         'work_location': val(_locationController),
         'supervisor_name': val(_supervisorReportedToController),
-        'incident_date': _incidentDate != null ? DateFormat('yyyy-MM-dd').format(_incidentDate!) : null,
-        'incident_time': _incidentTime != null ? '${_incidentTime!.hour.toString().padLeft(2, '0')}:${_incidentTime!.minute.toString().padLeft(2, '0')}:00' : null,
+        'incident_date': _incidentDate != null
+            ? DateFormat('yyyy-MM-dd').format(_incidentDate!)
+            : null,
+        'incident_time': _incidentTime != null
+            ? '${_incidentTime!.hour.toString().padLeft(2, '0')}:${_incidentTime!.minute.toString().padLeft(2, '0')}:00'
+            : null,
         'incident_location': val(_locationController),
         'who_reported': val(_whoReportedController),
         'incident_description': val(_incidentDescriptionController),
@@ -228,28 +212,35 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
         'immediate_actions': val(_immediateActionsController),
         'who_was_informed': val(_whoInformedController),
         'reporter_name': reporterName,
-        'telephone': int.tryParse(_telephoneController.text.trim()),
+        // FIX: telephone column is TEXT in DB, not INT — send as string
+        'telephone': val(_telephoneController),
         'email': val(_emailController),
         'supervisor_notified': val(_supervisorReportedToController),
-        'date_reported': _dateReported != null ? DateFormat('yyyy-MM-dd').format(_dateReported!) : DateFormat('yyyy-MM-dd').format(DateTime.now()),
-        'time_reported': _timeReported != null 
-          ? '${_timeReported!.hour.toString().padLeft(2, '0')}:${_timeReported!.minute.toString().padLeft(2, '0')}:00' 
-          : DateFormat('HH:mm:ss').format(DateTime.now()),
+        'date_reported': _dateReported != null
+            ? DateFormat('yyyy-MM-dd').format(_dateReported!)
+            : DateFormat('yyyy-MM-dd').format(DateTime.now()),
+        'time_reported': _timeReported != null
+            ? '${_timeReported!.hour.toString().padLeft(2, '0')}:${_timeReported!.minute.toString().padLeft(2, '0')}:00'
+            : DateFormat('HH:mm:ss').format(DateTime.now()),
         'workers': val(_workersController),
         'clients': val(_clientsController),
         'others': val(_othersController),
-        'witness_name': val(_witnessNameController),
+        // FIX: DB column is 'withness_name' (with typo) — must match exactly
+        'withness_name': val(_witnessNameController),
         'witness_job_title': val(_witnessTitleController),
         'witness_contact': val(_witnessContactController),
         'witness_statement': val(_whatStatedController),
         'personal_observation': val(_personalObservationController),
         'injuries': val(_injuryDetailsController),
-        'reporter_signature': _uploadedSignatureUrl != null ? {'url': _uploadedSignatureUrl} : null,
+        'reporter_signature': _uploadedSignatureUrl != null
+            ? {'url': _uploadedSignatureUrl}
+            : null,
         'status': 'submitted',
         'created_at': DateTime.now().toIso8601String(),
       };
 
-      // Use ReportService to submit the report via Edge Function
+      debugPrint('📤 Submitting incident report for emp_id=$empId');
+
       final success = await ReportService.submitReport(
         type: 'incident',
         empId: empId,
@@ -259,18 +250,18 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
       if (mounted) {
         if (success) {
           context.showSnackBar('✅ Incident report submitted successfully');
+          _resetForm();
         } else {
           context.showSnackBar('❌ Failed to submit report', isError: true);
         }
       }
-
-      if (success) _resetForm();
     } catch (e) {
+      debugPrint('❌ Incident report submit error: $e');
       if (mounted) {
         context.showSnackBar('❌ Failed to submit report: $e', isError: true);
       }
     } finally {
-      setState(() => _isSubmitting = false);
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
@@ -326,25 +317,27 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               border: Border.all(color: const Color(0xFFFFDADA)),
             ),
             child: Row(
-              children: [
-                const Icon(Icons.warning_amber_rounded, color: Color(0xFFD32F2F), size: 20),
-                const SizedBox(width: 12),
+              children: const [
+                Icon(Icons.warning_amber_rounded,
+                    color: Color(0xFFD32F2F), size: 20),
+                SizedBox(width: 12),
                 Expanded(
-                  child: const Text(
+                  child: Text(
                     'Please notify the Supervisor/Coordinator prior to the end of the shift',
                     style: TextStyle(
-                        color: Color(0xFFD32F2F), fontWeight: FontWeight.bold, fontSize: 13),
+                        color: Color(0xFFD32F2F),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13),
                   ),
                 ),
               ],
             ),
           ),
           const SizedBox(height: 24),
-
           _buildSectionHeader('PART 1: REPORT COMPLETED BY'),
           const SizedBox(height: 16),
           _buildTextField(
-            controller: _jobTitleController, 
+            controller: _jobTitleController,
             label: 'Job Title',
             icon: Icons.badge_outlined,
           ),
@@ -381,7 +374,6 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
                       context, 'Time Reported', false, true)),
             ],
           ),
-
           const SizedBox(height: 32),
           _buildSectionHeader('PART 2: INDIVIDUALS INVOLVED'),
           const SizedBox(height: 16),
@@ -404,7 +396,10 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               icon: Icons.info_outline_rounded),
           const SizedBox(height: 24),
           const Text('Witness Information',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF1A1A2E))),
+              style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                  color: Color(0xFF1A1A2E))),
           const SizedBox(height: 12),
           _buildTextField(
               controller: _witnessNameController,
@@ -422,11 +417,9 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               label: 'Witness Contact Number',
               required: false,
               icon: Icons.contact_phone_rounded),
-
           const SizedBox(height: 32),
           _buildSectionHeader('PART 3: STATEMENT OF INCIDENT'),
           const SizedBox(height: 16),
-
           Row(
             children: [
               Expanded(
@@ -439,7 +432,6 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
             ],
           ),
           const SizedBox(height: 16),
-
           _buildTextField(
               controller: _incidentDescriptionController,
               label: 'What was the incident?',
@@ -463,11 +455,9 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               controller: _sequenceController,
               label: 'Sequence of events leading up to incident',
               maxLines: 3),
-
           const SizedBox(height: 24),
           const Divider(),
           const SizedBox(height: 24),
-
           _buildCheckboxTile(
             title: 'Did the client express pain/discomfort?',
             value: _painExpressed,
@@ -482,7 +472,8 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
           _buildCheckboxTile(
             title: 'Did anyone get hurt/require medical attention?',
             value: _medicalAttentionRequired,
-            onChanged: (val) => setState(() => _medicalAttentionRequired = val ?? false),
+            onChanged: (val) =>
+                setState(() => _medicalAttentionRequired = val ?? false),
           ),
           if (_medicalAttentionRequired) ...[
             const SizedBox(height: 16),
@@ -491,12 +482,12 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
                 label: 'Injury details / Attention required',
                 maxLines: 2),
           ],
-
           const SizedBox(height: 24),
           _buildCheckboxTile(
             title: 'Were environmental hazards present?',
             value: _environmentalHazards,
-            onChanged: (val) => setState(() => _environmentalHazards = val ?? false),
+            onChanged: (val) =>
+                setState(() => _environmentalHazards = val ?? false),
           ),
           const SizedBox(height: 16),
           _buildTextField(
@@ -505,19 +496,18 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               maxLines: 3),
           const SizedBox(height: 16),
           _buildTextField(
-              controller: _whoInformedController,
-              label: 'Who was informed?'),
-
+              controller: _whoInformedController, label: 'Who was informed?'),
           const SizedBox(height: 32),
-          const Text(
-              'Declaration',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFF1A1A2E))),
+          const Text('Declaration',
+              style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18,
+                  color: Color(0xFF1A1A2E))),
           const SizedBox(height: 8),
           Text(
               'I confirm that to the best of my knowledge the information contained in this document is true, complete, and correct.',
               style: TextStyle(color: Colors.grey.shade700, height: 1.4)),
           const SizedBox(height: 20),
-
           Container(
             decoration: BoxDecoration(
               color: const Color(0xFFF8F9FB),
@@ -540,15 +530,20 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         TextButton.icon(
-                          icon: const Icon(Icons.clear, size: 20, color: Colors.red),
-                          label: const Text('Clear', style: TextStyle(color: Colors.red)),
+                          icon: const Icon(Icons.clear,
+                              size: 20, color: Colors.red),
+                          label: const Text('Clear',
+                              style: TextStyle(color: Colors.red)),
                           onPressed: () => _signatureController.clear(),
                         ),
                         TextButton.icon(
-                          icon: const Icon(Icons.check_circle_outline, size: 20, color: Color(0xFF1A73E8)),
-                          label: const Text('Save Signature', style: TextStyle(color: Color(0xFF1A73E8))),
+                          icon: const Icon(Icons.check_circle_outline,
+                              size: 20, color: Color(0xFF1A73E8)),
+                          label: const Text('Save Signature',
+                              style: TextStyle(color: Color(0xFF1A73E8))),
                           onPressed: () async {
-                            final signature = await _signatureController.toPngBytes();
+                            final signature =
+                                await _signatureController.toPngBytes();
                             if (signature != null) {
                               setState(() => _signatureImage = signature);
                               if (context.mounted) {
@@ -570,11 +565,12 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               children: [
                 Icon(Icons.check_circle, color: Color(0xFF4CAF50), size: 16),
                 SizedBox(width: 8),
-                Text('Signature ready', style: TextStyle(color: Color(0xFF4CAF50), fontWeight: FontWeight.bold)),
+                Text('Signature ready',
+                    style: TextStyle(
+                        color: Color(0xFF4CAF50), fontWeight: FontWeight.bold)),
               ],
             ),
           ],
-
           const SizedBox(height: 48),
           SizedBox(
             width: double.infinity,
@@ -585,12 +581,16 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
                 backgroundColor: const Color(0xFF1A73E8),
                 foregroundColor: Colors.white,
                 elevation: 4,
-                shadowColor: Colors.black.withOpacity(0.2),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                // FIX: withValues(alpha:) instead of deprecated withOpacity()
+                shadowColor: Colors.black.withValues(alpha: 0.2),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
               ),
               child: _isSubmitting
                   ? const CircularProgressIndicator(color: Colors.white)
-                  : const Text('Submit Report', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  : const Text('Submit Report',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             ),
           ),
         ],
@@ -604,7 +604,8 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
       padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
       decoration: BoxDecoration(
         color: const Color(0xFFF0F4FF),
-        border: const Border(left: BorderSide(color: Color(0xFF1A73E8), width: 4)),
+        border:
+            const Border(left: BorderSide(color: Color(0xFF1A73E8), width: 4)),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(
@@ -634,7 +635,11 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.bold, fontSize: 13)),
+        Text(label,
+            style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.bold,
+                fontSize: 13)),
         const SizedBox(height: 8),
         InkWell(
           onTap: () => isDate
@@ -650,10 +655,18 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
             ),
             child: Row(
               children: [
-                Icon(isDate ? Icons.calendar_today_rounded : Icons.access_time_rounded,
-                  size: 18, color: const Color(0xFF1A1A2E)),
+                Icon(
+                    isDate
+                        ? Icons.calendar_today_rounded
+                        : Icons.access_time_rounded,
+                    size: 18,
+                    color: const Color(0xFF1A1A2E)),
                 const SizedBox(width: 12),
-                Expanded(child: Text(text, style: const TextStyle(color: Color(0xFF1A1A2E), fontWeight: FontWeight.w500))),
+                Expanded(
+                    child: Text(text,
+                        style: const TextStyle(
+                            color: Color(0xFF1A1A2E),
+                            fontWeight: FontWeight.w500))),
               ],
             ),
           ),
@@ -672,19 +685,33 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.bold, fontSize: 13)),
+        Text(label,
+            style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.bold,
+                fontSize: 13)),
         const SizedBox(height: 8),
         TextFormField(
           controller: controller,
           maxLines: maxLines,
           decoration: InputDecoration(
-            prefixIcon: icon != null ? Icon(icon, size: 20, color: const Color(0xFF1A1A2E)) : null,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade200)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade200)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF1A73E8), width: 1.5)),
+            prefixIcon: icon != null
+                ? Icon(icon, size: 20, color: const Color(0xFF1A1A2E))
+                : null,
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: Colors.grey.shade200)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: Colors.grey.shade200)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide:
+                    const BorderSide(color: Color(0xFF1A73E8), width: 1.5)),
             filled: true,
             fillColor: const Color(0xFFF8F9FB),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           ),
         ),
       ],
@@ -704,7 +731,8 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
         border: Border.all(color: Colors.grey.shade100),
       ),
       child: CheckboxListTile(
-        title: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+        title: Text(title,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
         value: value,
         onChanged: onChanged,
         controlAffinity: ListTileControlAffinity.leading,
