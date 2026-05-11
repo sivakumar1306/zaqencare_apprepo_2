@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../models/employee.dart';
 import '../models/shift.dart';
 import '../main.dart';
@@ -10,7 +11,6 @@ import '../services/care_plan_service.dart';
 import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
 import '../services/app_toast_service.dart';
-
 
 class ClockInOutPage extends StatefulWidget {
   final Employee employee;
@@ -28,9 +28,20 @@ class _ClockInOutPageState extends State<ClockInOutPage> {
   List<Shift> _payrollBlocks = [];
   Map<int, List<Shift>> _blockChildren = {};
 
-
   Shift? _clockedInShift;
   bool _showShiftListInsteadOfActiveSession = false;
+
+  // ─── Canada/Eastern today string ─────────────────────────────────────────
+  // Shifts are scheduled in Canada time. Always use Toronto date so a tester
+  // in Chennai (or any other timezone) gets the correct "today" for shifts.
+  static String _todayStringCanada() {
+    final toronto = tz.getLocation('America/Toronto');
+    final now = tz.TZDateTime.now(toronto);
+    final y = now.year.toString();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
 
   @override
   void initState() {
@@ -43,7 +54,13 @@ class _ClockInOutPageState extends State<ClockInOutPage> {
     setState(() => _isLoading = true);
 
     try {
-      // 1. Check for active shift
+      // Always compare against Canada/Eastern date — shifts are in Canada time.
+      final todayStr = _todayStringCanada();
+      debugPrint('🗓 ClockInOutPage: todayStr (Canada) = $todayStr');
+
+      // 1. Check for active shift — scoped to TODAY only.
+      //    Without the date filter, a stale clocked-in shift from a previous
+      //    day can surface and block the nurse from starting a new shift.
       final activeResponse = await supabase
           .from('shift')
           .select('''
@@ -57,27 +74,23 @@ client:client_final!fk_shift_client(
 )
 ''')
           .eq('emp_id', widget.employee.empId)
-          .inFilter('shift_status', [
-            'Clocked in',
-            'clocked_in',
-            'active',
-            'in_progress'
-          ])
+          .eq('date', todayStr) // ← only today's shifts can be "active"
+          .inFilter('shift_status',
+              ['Clocked in', 'clocked_in', 'active', 'in_progress'])
           .order('shift_start_time', ascending: false)
           .limit(1)
           .maybeSingle();
 
-      print('Active Response: ${jsonEncode(activeResponse)}');
+      debugPrint('Active Response: ${jsonEncode(activeResponse)}');
 
       _clockedInShift =
           activeResponse != null ? Shift.fromJson(activeResponse) : null;
 
-      // 2. Fetch all shifts for today (One Query)
+      // 2. Fetch all shifts for today using Canada date
       final allShifts = await _service.getAllShiftsToday(widget.employee.empId);
 
       List<Shift> blocks = [];
       Map<int, List<Shift>> children = {};
-      List<Shift> standalone = [];
 
       for (var s in allShifts) {
         if (s.isBlock) {
@@ -87,8 +100,8 @@ client:client_final!fk_shift_client(
         }
       }
 
-      // Sort lists chronologically
-      blocks.sort((a, b) => _parseTimeMinutes(a.shiftStartTime).compareTo(_parseTimeMinutes(b.shiftStartTime)));
+      blocks.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
+          .compareTo(_parseTimeMinutes(b.shiftStartTime)));
 
       setState(() {
         _payrollBlocks = blocks;
@@ -135,7 +148,6 @@ client:client_final!fk_shift_client(
       return const CustomLoadingScreen(message: 'Loading your shifts...');
     }
 
-    // IF ALREADY CLOCKED IN, show active session to go to map
     if (_clockedInShift != null && !_showShiftListInsteadOfActiveSession) {
       return Scaffold(
         backgroundColor: const Color(0xFFF5F7FA),
@@ -165,7 +177,6 @@ client:client_final!fk_shift_client(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                // Pulsing active indicator
                 Container(
                   width: 100,
                   height: 100,
@@ -298,7 +309,6 @@ client:client_final!fk_shift_client(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
           children: [
-            // SECTION 1: PAYROLL BLOCKS
             Row(
               children: [
                 Container(
@@ -346,8 +356,6 @@ client:client_final!fk_shift_client(
               )
             else
               ..._payrollBlocks.map((b) => _buildBlockCard(b)),
-
-
           ],
         ),
       ),
@@ -441,9 +449,7 @@ client:client_final!fk_shift_client(
     LocationPermission permission = await Geolocator.checkPermission();
     debugPrint('🔐 Current location permission: $permission');
 
-    // If permission is denied, request it
     if (permission == LocationPermission.denied) {
-      // Show custom disclosure BEFORE system popup
       final userAcceptedDisclosure = await _showLocationDisclosureDialog();
       if (!userAcceptedDisclosure) {
         debugPrint('❌ User rejected location disclosure');
@@ -456,7 +462,6 @@ client:client_final!fk_shift_client(
       debugPrint('🔐 Requested permission result: $permission');
     }
 
-    // Check if still denied or denied forever
     if (permission == LocationPermission.denied) {
       debugPrint('❌ Location permission denied');
       _showSnackBar('Location permission denied', isError: true);
@@ -471,7 +476,6 @@ client:client_final!fk_shift_client(
       return;
     }
 
-    // Permission is granted (whileInUse or always)
     debugPrint('✅ Location permission granted: $permission');
   }
 
@@ -508,7 +512,7 @@ client:client_final!fk_shift_client(
               ElevatedButton(
                 onPressed: () => Navigator.pop(context, true),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Color(0xFF1A73E8),
+                  backgroundColor: const Color(0xFF1A73E8),
                   foregroundColor: Colors.white,
                 ),
                 child: const Text('Continue'),

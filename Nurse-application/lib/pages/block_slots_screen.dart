@@ -42,6 +42,26 @@ class _BlockSlotsScreenState extends State<BlockSlotsScreen> {
     });
     try {
       final shifts = await _service.getChildShifts(widget.blockShift.shiftId);
+
+      // Sort shifts chronologically by start time
+      shifts.sort((a, b) {
+        final timeA = a.shiftStartTime ?? '';
+        final timeB = b.shiftStartTime ?? '';
+
+        // Handle different time formats
+        try {
+          final dateA = DateTime.tryParse(timeA);
+          final dateB = DateTime.tryParse(timeB);
+
+          if (dateA != null && dateB != null) {
+            return dateA.compareTo(dateB);
+          }
+        } catch (_) {}
+
+        // Fallback: string comparison
+        return timeA.compareTo(timeB);
+      });
+
       if (mounted) {
         setState(() {
           _childShifts = shifts;
@@ -135,8 +155,7 @@ class _BlockSlotsScreenState extends State<BlockSlotsScreen> {
             Text(
               'No slot assignments for this block',
               style: TextStyle(
-                  color: colorScheme.onSurface.withOpacity(0.6),
-                  fontSize: 16),
+                  color: colorScheme.onSurface.withOpacity(0.6), fontSize: 16),
             ),
           ],
         ),
@@ -171,8 +190,7 @@ class _BlockSlotsScreenState extends State<BlockSlotsScreen> {
                 ? () => Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) =>
-                            ClientDetailsScreen(
+                        builder: (_) => ClientDetailsScreen(
                           clientId: shift.clientId!,
                           shiftNotes: shift.notes,
                           skills: shift.skills,
