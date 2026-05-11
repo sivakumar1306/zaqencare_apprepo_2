@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../main.dart';
 import '../models/employee.dart';
 import '../models/shift.dart';
@@ -23,19 +24,24 @@ class _ShiftPageState extends State<ShiftPage> {
   List<Shift> _allShifts = [];
   List<Shift> _filteredShifts = [];
   bool _isLoading = true;
-  int? _activeShiftId; // Stores the ID of the RPC-determined active shift
+  int? _activeShiftId;
 
-  // Date filter state
-  String _selectedDateFilter =
-      'Next Scheduled'; // 'Today', 'This Week', 'Next Scheduled', 'All'
-
-  // Status filter state
-  final Set<String> _selectedStatuses = {}; // Empty means show all
+  String _selectedDateFilter = 'Next Scheduled';
+  final Set<String> _selectedStatuses = {};
 
   @override
   void initState() {
     super.initState();
     _loadShifts();
+  }
+
+  // ─── Canada/Eastern "today" ───────────────────────────────────────────────
+  // Shifts are scheduled in Canada time. Always compute "today" in Toronto
+  // regardless of where the device physically is (e.g. tester in Chennai).
+  static DateTime _todayCanada() {
+    final toronto = tz.getLocation('America/Toronto');
+    final now = tz.TZDateTime.now(toronto);
+    return DateTime(now.year, now.month, now.day);
   }
 
   Future<void> _loadShifts() async {
@@ -54,14 +60,12 @@ class _ShiftPageState extends State<ShiftPage> {
 
       final countResponse =
           await supabase.from('shift').select('count').single();
-
       debugPrint('📊 Total rows in SHIFT table = ${countResponse['count']}');
 
-      // Fetch shifts for emp_id
       debugPrint(
           '📡 Running query: SELECT * FROM shift WHERE emp_id = $empId ORDER BY date, shift_start_time');
 
-      // 1. Fetch Active Shift ID via RPC (Single Source of Truth)
+      // 1. Fetch Active Shift ID via RPC
       try {
         final activeShiftResponse =
             await supabase.rpc('get_active_shift', params: {'p_emp_id': empId});
@@ -78,7 +82,7 @@ class _ShiftPageState extends State<ShiftPage> {
         debugPrint('⚠️ Error fetching active shift RPC in ShiftPage: $e');
       }
 
-      // 1. Fetch All Relevant Shifts (Simple fetch for better compatibility)
+      // 2. Fetch All Shifts for this employee
       final response = await supabase
           .from('shift')
           .select('*')
@@ -92,7 +96,7 @@ class _ShiftPageState extends State<ShiftPage> {
       final List<Map<String, dynamic>> rawShifts =
           List<Map<String, dynamic>>.from(response);
 
-      // 2. Fetch Block Parents if any block_child shifts exist
+      // 3. Fetch Block Parents if needed
       final Set<int> parentIds = rawShifts
           .where((s) => s['parent_block_id'] != null)
           .map((s) => s['parent_block_id'] as int)
@@ -116,7 +120,7 @@ class _ShiftPageState extends State<ShiftPage> {
         }
       }
 
-      // 3. Collect unique client IDs safely
+      // 4. Collect unique client IDs
       final Set<int> clientIds = {};
       for (final shift in rawShifts) {
         final cidRaw = shift['client_id']?.toString();
@@ -126,18 +130,21 @@ class _ShiftPageState extends State<ShiftPage> {
         }
       }
 
-      // 4. Fetch and map clients with nested care plans & tasks
+      // 5. Fetch clients from client_final
       Map<int, Map<String, dynamic>> clientsMap = {};
       if (clientIds.isNotEmpty) {
         try {
           final clientResponse = await supabase
               .from('client_final')
-              .select('*, care_plans!care_plans_client_id_fkey(*, care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*))')
+              .select(
+                  '*, care_plans!care_plans_client_id_fkey(*, care_plan_tasks!care_plan_tasks_care_plan_id_fkey(*))')
               .inFilter('id', clientIds.toList());
 
           for (final c in clientResponse) {
             final idRaw = c['id']?.toString();
-            final id = idRaw != null ? (int.tryParse(idRaw) ?? double.tryParse(idRaw)?.toInt()) : null;
+            final id = idRaw != null
+                ? (int.tryParse(idRaw) ?? double.tryParse(idRaw)?.toInt())
+                : null;
             if (id != null) {
               clientsMap[id] = Map<String, dynamic>.from(c);
             }
@@ -147,11 +154,13 @@ class _ShiftPageState extends State<ShiftPage> {
         }
       }
 
-      // 5. Attach clients and Parse shifts
+      // 6. Attach clients and parse shifts
       final shifts = rawShifts.map((rawJson) {
         final json = Map<String, dynamic>.from(rawJson);
         final cidRaw = json['client_id']?.toString();
-        final parsedCid = cidRaw != null ? (int.tryParse(cidRaw) ?? double.tryParse(cidRaw)?.toInt()) : null;
+        final parsedCid = cidRaw != null
+            ? (int.tryParse(cidRaw) ?? double.tryParse(cidRaw)?.toInt())
+            : null;
 
         if (parsedCid != null && clientsMap.containsKey(parsedCid)) {
           json['client'] = clientsMap[parsedCid];
@@ -178,13 +187,10 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   // ─── Safe date parser ─────────────────────────────────────────────────────
-  // Parses shift.date (TEXT "YYYY-MM-DD") into a LOCAL midnight DateTime.
-  // Never calls .toLocal() on a UTC parse so timezone offsets can't shift
-  // "2026-03-28" to "2026-03-27" on UTC+5:30 devices.
+  // Parses shift.date (TEXT "YYYY-MM-DD") into a plain DateTime (no timezone).
+  // The date value is already in Canada time as stored by the web platform.
   static DateTime? _parseDateLocal(String? dateStr) {
     if (dateStr == null || dateStr.isEmpty) return null;
-    // Take only the first 10 chars ("YYYY-MM-DD") regardless of
-    // whether the value is a full timestamp or a plain date.
     final datePart = dateStr.length >= 10 ? dateStr.substring(0, 10) : dateStr;
     final parts = datePart.split('-');
     if (parts.length != 3) return null;
@@ -192,38 +198,34 @@ class _ShiftPageState extends State<ShiftPage> {
     final m = int.tryParse(parts[1]);
     final d = int.tryParse(parts[2]);
     if (y == null || m == null || d == null) return null;
-    return DateTime(y, m, d); // local, no timezone issues
+    return DateTime(y, m, d);
   }
 
   // ─── Status normalizer ────────────────────────────────────────────────────
-  // Uses .contains() so it handles any capitalisation from the DB:
-  //   "scheduled" / "Scheduled" / "SCHEDULED" → 'scheduled'
-  //   "Clocked in" / "clocked in" / "clocked_in" → 'clocked_in'
-  //   "Clocked out" / "clocked out" / "clocked_out" → 'clocked_out'
   static String _normalizeStatus(String? raw) {
     if (raw == null || raw.trim().isEmpty) return '';
     final s = raw.toLowerCase().trim().replaceAll(' ', '_');
-    if (s == 'clocked_out' || s == 'completed' || s == 'ended_early')
+    if (s == 'clocked_out' || s == 'completed' || s == 'ended_early') {
       return 'clocked_out';
-    if (s == 'clocked_in' || s == 'active' || s == 'in_progress')
+    }
+    if (s == 'clocked_in' || s == 'active' || s == 'in_progress') {
       return 'clocked_in';
+    }
     if (s == 'scheduled') return 'scheduled';
     if (s == 'offered') return 'offered';
     if (s == 'accepted') return 'accepted';
     if (s == 'assigned') return 'assigned';
+    if (s == 'cancelled' || s == 'canceled') return 'cancelled';
     return s;
   }
 
-  // ─── Robust Sort Helper ──────────────────────────────────────────────────
-  // Parses date and time string to ensure proper chronological order.
+  // ─── Sort helper ──────────────────────────────────────────────────────────
   int _compareShifts(Shift a, Shift b, {bool descending = false}) {
-    // 1. Date comparison
     final da = _parseDateLocal(a.date) ?? DateTime(9999, 12, 31);
     final db = _parseDateLocal(b.date) ?? DateTime(9999, 12, 31);
     int cmp = da.compareTo(db);
     if (cmp != 0) return descending ? -cmp : cmp;
 
-    // 2. Time comparison
     final ta = _parseTimeMinutes(a.shiftStartTime);
     final tb = _parseTimeMinutes(b.shiftStartTime);
     cmp = ta.compareTo(tb);
@@ -231,9 +233,8 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   int _parseTimeMinutes(String? timeStr) {
-    if (timeStr == null || timeStr.isEmpty) return 9999; // Sort empty times to end
-    
-    // Attempt parsing via common formats
+    if (timeStr == null || timeStr.isEmpty) return 9999;
+
     final formats = ['h:mm a', 'hh:mm a', 'HH:mm:ss', 'HH:mm'];
     for (final f in formats) {
       try {
@@ -241,8 +242,7 @@ class _ShiftPageState extends State<ShiftPage> {
         return p.hour * 60 + p.minute;
       } catch (_) {}
     }
-    
-    // ISO8601 fallback
+
     try {
       final dt = DateTime.parse(timeStr);
       return dt.hour * 60 + dt.minute;
@@ -252,19 +252,18 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   void _applyFilters() {
-    final now = DateTime.now();
-    final todayLocal = DateTime(now.year, now.month, now.day);
+    // ── Always use Canada/Eastern date — shifts are scheduled in Canada time.
+    // Using device local time (e.g. IST) causes "12th showing as 11th" bugs.
+    final todayLocal = _todayCanada();
 
-    // ── DEBUG tracing ─────────────────────────────────────────────────────────
     debugPrint(
         '════════════════════════════════════════════════════════════════');
     debugPrint(
         '🔍 APPLY FILTERS: date=$_selectedDateFilter | statuses=$_selectedStatuses');
-    debugPrint('📅 Today Local: $todayLocal | allShifts=${_allShifts.length}');
+    debugPrint('📅 Today Canada: $todayLocal | allShifts=${_allShifts.length}');
 
     List<Shift> filtered;
 
-    // NEXT SCHEDULED is a special case (pins active shift at top)
     if (_selectedDateFilter == 'Next Scheduled') {
       Shift? activeShift;
       if (_activeShiftId != null) {
@@ -277,6 +276,10 @@ class _ShiftPageState extends State<ShiftPage> {
       final remaining = _allShifts.where((shift) {
         if (shift.shiftId == _activeShiftId) return false;
 
+        // CRITICAL: Only show block parent cards. Hide:
+        // - Children (shift.isBlockChild = shift.parentBlockId != null)
+        // - Standalones (shift.isStandalone)
+        if (shift.isBlockChild) return false;
         if (shift.isStandalone) return false;
 
         final shiftDate = _parseDateLocal(shift.date);
@@ -284,13 +287,13 @@ class _ShiftPageState extends State<ShiftPage> {
 
         final status = _normalizeStatus(shift.shiftStatus);
 
-        // Date check: Today or Future
         final matchesDate = shiftDate.isAtSameMomentAs(todayLocal) ||
             shiftDate.isAfter(todayLocal);
 
-        // Status check: Next Scheduled (scheduled, assigned)
         final matchesStatus = _selectedStatuses.isEmpty
-            ? (status == 'scheduled' || status == 'assigned')
+            ? (status == 'scheduled' ||
+                status == 'assigned' ||
+                status == 'accepted')
             : _selectedStatuses.contains(status);
 
         return matchesDate && matchesStatus;
@@ -298,13 +301,15 @@ class _ShiftPageState extends State<ShiftPage> {
         ..sort((a, b) => _compareShifts(a, b));
 
       filtered = [
-        if (activeShift != null && activeShift.isBlock)
-          activeShift,
+        if (activeShift != null && activeShift.isBlock) activeShift,
         ...remaining
       ];
     } else {
-      // ALL OTHER TABS
       filtered = _allShifts.where((shift) {
+        // CRITICAL: Only show block parent cards. Hide:
+        // - Children (shift.isBlockChild = shift.parentBlockId != null)
+        // - Standalones (shift.isStandalone)
+        if (shift.isBlockChild) return false;
         if (shift.isStandalone) return false;
 
         final shiftDate = _parseDateLocal(shift.date);
@@ -312,15 +317,15 @@ class _ShiftPageState extends State<ShiftPage> {
 
         final status = _normalizeStatus(shift.shiftStatus);
 
-        // 1. DATE FILTER
         bool matchesDate = false;
         if (_selectedDateFilter == 'Today') {
           matchesDate = shiftDate.isAtSameMomentAs(todayLocal);
         } else if (_selectedDateFilter == 'Next Scheduled') {
-          // Next Scheduled includes today and future
           matchesDate = (shiftDate.isAtSameMomentAs(todayLocal) ||
                   shiftDate.isAfter(todayLocal)) &&
-              (status == 'scheduled' || status == 'assigned');
+              (status == 'scheduled' ||
+                  status == 'assigned' ||
+                  status == 'accepted');
         } else if (_selectedDateFilter == 'This Week') {
           final startOfWeek =
               todayLocal.subtract(Duration(days: todayLocal.weekday - 1));
@@ -328,14 +333,11 @@ class _ShiftPageState extends State<ShiftPage> {
           matchesDate =
               !shiftDate.isBefore(startOfWeek) && !shiftDate.isAfter(endOfWeek);
         } else if (_selectedDateFilter == 'Completed') {
-          // Completed tab filters strictly by status
           matchesDate = (status == 'clocked_out' || status == 'cancelled');
         } else {
-          // 'All' or unknown
           matchesDate = true;
         }
 
-        // 2. STATUS FILTER
         final matchesStatus = _selectedStatuses.isEmpty
             ? true
             : _selectedStatuses.contains(status);
@@ -343,7 +345,6 @@ class _ShiftPageState extends State<ShiftPage> {
         return matchesDate && matchesStatus;
       }).toList();
 
-      // 3. SORTING
       if (_selectedDateFilter == 'Completed') {
         filtered.sort((a, b) => _compareShifts(a, b, descending: true));
       } else {
@@ -351,7 +352,6 @@ class _ShiftPageState extends State<ShiftPage> {
       }
     }
 
-    // DEBUG print results
     debugPrint("✅ After filtering: ${filtered.length} shift(s)");
     for (var s in filtered) {
       debugPrint(
@@ -371,7 +371,6 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   void _onStatusFilterToggled(String status) {
-    // Normalize to internal key e.g. "Scheduled" -> "scheduled"
     final normalized = _normalizeStatus(status);
     if (normalized.isEmpty) return;
 
@@ -388,7 +387,6 @@ class _ShiftPageState extends State<ShiftPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
 
     return Scaffold(
       backgroundColor: const Color(0xFFE8F0EE),
@@ -420,7 +418,8 @@ class _ShiftPageState extends State<ShiftPage> {
         onRefresh: _loadShifts,
         color: const Color(0xFF1A1A2E),
         child: _isLoading
-            ? const Center(child: CircularProgressIndicator(color: Color(0xFF1A1A2E)))
+            ? const Center(
+                child: CircularProgressIndicator(color: Color(0xFF1A1A2E)))
             : Column(
                 children: [
                   // DATE FILTERS
@@ -446,7 +445,7 @@ class _ShiftPageState extends State<ShiftPage> {
                     ),
                   ),
 
-                  // STATUS FILTERS (Restored)
+                  // STATUS FILTERS
                   Container(
                     width: double.infinity,
                     color: Colors.white,
@@ -455,19 +454,25 @@ class _ShiftPageState extends State<ShiftPage> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          _buildStatusChip('scheduled', 'Scheduled', Colors.orange),
+                          _buildStatusChip(
+                              'scheduled', 'Scheduled', Colors.orange),
                           const SizedBox(width: 8),
-                          _buildStatusChip('offered', 'Offered', Colors.blueGrey),
+                          _buildStatusChip(
+                              'offered', 'Offered', Colors.blueGrey),
                           const SizedBox(width: 8),
                           _buildStatusChip('accepted', 'Accepted', Colors.teal),
                           const SizedBox(width: 8),
-                          _buildStatusChip('assigned', 'Assigned', Colors.indigo),
+                          _buildStatusChip(
+                              'assigned', 'Assigned', Colors.indigo),
                           const SizedBox(width: 8),
-                          _buildStatusChip('clocked_in', 'Clocked in', Colors.blue),
+                          _buildStatusChip(
+                              'clocked_in', 'Clocked in', Colors.blue),
                           const SizedBox(width: 8),
-                          _buildStatusChip('clocked_out', 'Clocked out', Colors.green),
+                          _buildStatusChip(
+                              'clocked_out', 'Clocked out', Colors.green),
                           const SizedBox(width: 8),
-                          _buildStatusChip('cancelled', 'Cancelled', Colors.red),
+                          _buildStatusChip(
+                              'cancelled', 'Cancelled', Colors.red),
                         ],
                       ),
                     ),
@@ -487,8 +492,7 @@ class _ShiftPageState extends State<ShiftPage> {
                                     shape: BoxShape.circle,
                                   ),
                                   child: Icon(Icons.calendar_today_rounded,
-                                      size: 48,
-                                      color: Colors.grey.shade300),
+                                      size: 48, color: Colors.grey.shade300),
                                 ),
                                 const SizedBox(height: 16),
                                 Text(
@@ -542,7 +546,7 @@ class _ShiftPageState extends State<ShiftPage> {
   Widget _buildStatusChip(String status, String label, Color color) {
     final normalized = status.toLowerCase().replaceAll(' ', '_');
     final isSelected = _selectedStatuses.contains(normalized);
-    
+
     return GestureDetector(
       onTap: () => _onStatusFilterToggled(status),
       child: AnimatedContainer(
@@ -600,6 +604,10 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   Widget _buildBlockParentCard(Shift shift) {
+    // Count how many child shifts belong to this block
+    final childCount =
+        _allShifts.where((s) => s.parentBlockId == shift.shiftId).length;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 24),
       decoration: BoxDecoration(
@@ -626,7 +634,8 @@ class _ShiftPageState extends State<ShiftPage> {
                   Row(
                     children: [
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
                           color: Colors.purple.shade50,
                           borderRadius: BorderRadius.circular(8),
@@ -661,7 +670,7 @@ class _ShiftPageState extends State<ShiftPage> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Icon(Icons.grid_view_rounded,
-                          color: Colors.purple.shade400, size: 28),
+                            color: Colors.purple.shade400, size: 28),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -679,8 +688,11 @@ class _ShiftPageState extends State<ShiftPage> {
                               ),
                             ),
                             Text(
-                              'Assigned Schedule',
-                              style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                              childCount == 1
+                                  ? '1 client visit'
+                                  : '$childCount client visits',
+                              style: TextStyle(
+                                  color: Colors.grey.shade600, fontSize: 13),
                             ),
                           ],
                         ),
@@ -690,9 +702,13 @@ class _ShiftPageState extends State<ShiftPage> {
                   const SizedBox(height: 24),
                   Row(
                     children: [
-                      Flexible(child: _buildMiniInfo(Icons.calendar_today_rounded, shift.clockFormattedDate, 'Date')),
+                      Flexible(
+                          child: _buildMiniInfo(Icons.calendar_today_rounded,
+                              shift.clockFormattedDate, 'Date')),
                       const SizedBox(width: 16),
-                      Flexible(child: _buildMiniInfo(Icons.access_time_rounded, shift.formattedTimeRange, 'Time')),
+                      Flexible(
+                          child: _buildMiniInfo(Icons.access_time_rounded,
+                              shift.formattedTimeRange, 'Time')),
                     ],
                   ),
                   const SizedBox(height: 24),
@@ -704,12 +720,15 @@ class _ShiftPageState extends State<ShiftPage> {
                         backgroundColor: const Color(0xFF1A1A2E),
                         foregroundColor: Colors.white,
                         elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
                       ),
-                      icon: const Icon(Icons.format_list_bulleted_rounded, size: 20),
+                      icon: const Icon(Icons.format_list_bulleted_rounded,
+                          size: 20),
                       label: const Text(
                         'View Assigned Slots',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                       onPressed: () {
                         Navigator.of(context).push(
@@ -741,7 +760,11 @@ class _ShiftPageState extends State<ShiftPage> {
           children: [
             Icon(icon, size: 14, color: Colors.purple.shade400),
             const SizedBox(width: 6),
-            Text(label, style: TextStyle(color: Colors.grey.shade500, fontSize: 11, fontWeight: FontWeight.bold)),
+            Text(label,
+                style: TextStyle(
+                    color: Colors.grey.shade500,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold)),
           ],
         ),
         const SizedBox(height: 4),
