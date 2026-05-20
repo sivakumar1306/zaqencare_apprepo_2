@@ -37,6 +37,7 @@ const Set<String> _kClosedStatuses = {
   'ended',
   'cancelled',
   'canceled',
+  'deleted',
 };
 
 bool _statusIsActive(String? status) {
@@ -106,7 +107,7 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
     if (shift == null) return false;
     if (_statusIsActive(shift.shiftStatus)) return true;
     if (_statusIsClosed(shift.shiftStatus)) return false;
-    return logId != null;
+    return false; // Never trust logId alone if status is unknown/unrecognized
   }
 
   bool _isShiftClosed(String? status) => _statusIsClosed(status);
@@ -138,8 +139,9 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
 
   Shift? get _workTargetShift {
     if (_selectedChildShift != null) return _selectedChildShift;
-    if (_isChildClockedIn && _activeChildShift != null)
+    if (_isChildClockedIn && _activeChildShift != null) {
       return _activeChildShift;
+    }
     if (_activeStandaloneShift != null) return _activeStandaloneShift;
     return null;
   }
@@ -185,6 +187,7 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   bool _isManualClockingOut = false;
   bool _isAutoClockingIn = false;
   bool _isAutoClockingOut = false;
+  bool _sessionRestoreInFlight = false;
 
   bool _wasAutoClockIn = false;
 
@@ -197,7 +200,6 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   DateTime? _lastRouteFetchTime;
   final TextEditingController _progressNoteController = TextEditingController();
   bool _isSavingNote = false;
-  DateTime? _lastManualClockInAt;
   int _outsideGeofenceCount = 0;
 
   // Phase 2A: Notification Tracking
@@ -227,6 +229,11 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   }
 
   Future<void> _checkActiveClockInStatus() async {
+    if (_sessionRestoreInFlight) {
+      debugPrint('⏭ _checkActiveClockInStatus skipped — already in flight');
+      return;
+    }
+    _sessionRestoreInFlight = true;
     try {
       final empId = await SessionManager.getEmpId();
       if (empId == null) return;
@@ -295,9 +302,12 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
       if (kDebugMode) {
         debugPrint(
             'Restored active sessions: Parent=${_activeParentShift?.shiftId}, Child=${_activeChildShift?.shiftId}, Standalone=${_activeStandaloneShift?.shiftId}');
+        debugPrint('Final _isClockedIn status: $_isClockedIn');
       }
     } catch (e) {
       debugPrint('Restore session error: $e');
+    } finally {
+      _sessionRestoreInFlight = false;
     }
   }
 
@@ -348,6 +358,16 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
       return (response as List).map((s) => Shift.fromJson(s)).toList();
     } catch (e) {
       debugPrint('❌ Error fetching shifts in TimeTrackingPage: $e');
+
+      if (e.toString().contains('SocketException') ||
+          e.toString().contains('Failed host lookup') ||
+          e.toString().contains('ClientException')) {
+        if (mounted) {
+          _showSnackBar('No internet connection. Please check your network.',
+              isError: true);
+        }
+      }
+
       return [];
     }
   }
@@ -355,8 +375,9 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   Future<void> _loadActiveShift() async {
     // Reentrancy guard: don't run multiple loads in parallel
     if (_loadInFlight) {
-      if (kDebugMode)
+      if (kDebugMode) {
         debugPrint('⏭ _loadActiveShift skipped — already in flight');
+      }
       return;
     }
     _loadInFlight = true;
@@ -807,9 +828,6 @@ care_plans!care_plans_client_id_fkey(
   }
 
   Future<void> _checkGeofenceEntry(Position position) async {
-    final inGracePeriod = _lastManualClockInAt != null &&
-        DateTime.now().difference(_lastManualClockInAt!).inSeconds < 120;
-
     final matchedShift = _resolveShiftForGeofence(position);
 
     if (matchedShift != null) {
@@ -817,12 +835,15 @@ care_plans!care_plans_client_id_fkey(
       _outsideGeofenceCount = 0;
 
       // Already clocked in to this specific shift? Just verify.
+      // This is the single source of truth for the race condition guard.
       String? logIdForMatched;
-      if (matchedShift.isStandalone)
+      if (matchedShift.isStandalone) {
         logIdForMatched = _standaloneLogId;
-      else if (matchedShift.isBlockChild)
+      } else if (matchedShift.isBlockChild) {
         logIdForMatched = _childLogId;
-      else if (matchedShift.isBlock) logIdForMatched = _parentLogId;
+      } else if (matchedShift.isBlock) {
+        logIdForMatched = _parentLogId;
+      }
 
       final alreadyClockedIn =
           _isShiftActuallyClockedIn(matchedShift, logIdForMatched);
@@ -840,12 +861,6 @@ care_plans!care_plans_client_id_fkey(
       }
 
       if (shouldAutoClockIn) {
-        if (inGracePeriod) {
-          if (kDebugMode) {
-            debugPrint('⏳ Grace period active. Skipping auto clock-in.');
-          }
-          return;
-        }
         await _autoClockIn(matchedShift, position);
       }
       return;
@@ -1719,7 +1734,6 @@ care_plans!care_plans_client_id_fkey(
 
     // Set guard BEFORE any await, so a second tap during the await can't enter.
     if (_isManualClockingIn ||
-        _isAutoClockingIn ||
         _isManualClockingOut ||
         _isAutoClockingOut) {
       if (kDebugMode) {
@@ -1807,7 +1821,6 @@ care_plans!care_plans_client_id_fkey(
           _parentLogId = logId;
           _parentClockInUtc = nowUtc;
         }
-        _lastManualClockInAt = DateTime.now();
       });
 
       HapticFeedback.mediumImpact();
@@ -2221,14 +2234,18 @@ care_plans!care_plans_client_id_fkey(
         final parts = <String>[];
         if (placemark.name?.isNotEmpty == true) parts.add(placemark.name!);
         if (placemark.street?.isNotEmpty == true) parts.add(placemark.street!);
-        if (placemark.locality?.isNotEmpty == true)
+        if (placemark.locality?.isNotEmpty == true) {
           parts.add(placemark.locality!);
-        if (placemark.administrativeArea?.isNotEmpty == true)
+        }
+        if (placemark.administrativeArea?.isNotEmpty == true) {
           parts.add(placemark.administrativeArea!);
-        if (placemark.postalCode?.isNotEmpty == true)
+        }
+        if (placemark.postalCode?.isNotEmpty == true) {
           parts.add(placemark.postalCode!);
-        if (placemark.country?.isNotEmpty == true)
+        }
+        if (placemark.country?.isNotEmpty == true) {
           parts.add(placemark.country!);
+        }
         return parts.isNotEmpty ? parts.join(', ') : 'Unknown address';
       }
     } catch (e) {/* fall through */}
@@ -3162,86 +3179,115 @@ care_plans!care_plans_client_id_fkey(
                                         child: Material(
                                           color: Colors.transparent,
                                           child: InkWell(
-                                            onTap: _isClockedIn && !isSkipped
-                                                ? () => _toggleTask(
-                                                    task, !task.status)
-                                                : null,
+                                            onTap: () {
+                                              if (!(_isChildClockedIn ||
+                                                  _isStandaloneClockedIn)) {
+                                                _showSnackBar(
+                                                    'Please clock in to start tasks',
+                                                    isError: true);
+                                                return;
+                                              }
+                                              if (isSkipped) return;
+                                              _toggleTask(task, !task.status);
+                                            },
                                             borderRadius:
                                                 BorderRadius.circular(16),
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.fromLTRB(
-                                                      4, 8, 12, 8),
-                                              child: Row(
-                                                children: [
-                                                  Checkbox(
-                                                    value: task.status,
-                                                    onChanged: _isClockedIn &&
-                                                            !isSkipped
-                                                        ? (val) => _toggleTask(
-                                                            task, val ?? false)
-                                                        : null,
-                                                    activeColor:
-                                                        const Color(0xFF4CAF50),
-                                                    shape:
-                                                        RoundedRectangleBorder(
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              6),
-                                                    ),
-                                                  ),
-                                                  Expanded(
-                                                    child: Text(
-                                                      task.details ??
-                                                          'Task ${index + 1}',
-                                                      style: TextStyle(
-                                                        decoration:
-                                                            task.status ||
-                                                                    isSkipped
-                                                                ? TextDecoration
-                                                                    .lineThrough
-                                                                : null,
-                                                        fontSize: 14,
-                                                        fontWeight:
-                                                            FontWeight.w500,
-                                                        color: isSkipped
-                                                            ? const Color(
-                                                                0xFFE65100)
-                                                            : (task.status
-                                                                ? Colors.grey
-                                                                : const Color(
-                                                                    0xFF1A1A2E)),
+                                            child: Opacity(
+                                              opacity: (_isChildClockedIn ||
+                                                      _isStandaloneClockedIn)
+                                                  ? 1.0
+                                                  : 0.6,
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.fromLTRB(
+                                                        4, 8, 12, 8),
+                                                child: Row(
+                                                  children: [
+                                                    Checkbox(
+                                                      value: task.status,
+                                                      onChanged: (val) {
+                                                        if (!(_isChildClockedIn ||
+                                                            _isStandaloneClockedIn)) {
+                                                          _showSnackBar(
+                                                              'Please clock in to start tasks',
+                                                              isError: true);
+                                                          return;
+                                                        }
+                                                        if (isSkipped) return;
+                                                        _toggleTask(
+                                                            task, val ?? false);
+                                                      },
+                                                      activeColor: const Color(
+                                                          0xFF4CAF50),
+                                                      shape:
+                                                          RoundedRectangleBorder(
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(6),
                                                       ),
                                                     ),
-                                                  ),
-                                                  if (_isClockedIn &&
-                                                      !isSkipped)
-                                                    TextButton(
-                                                      onPressed: () =>
-                                                          _promptSkipTask(task),
-                                                      child: const Text('Skip',
-                                                          style: TextStyle(
-                                                              color: Color(
-                                                                  0xFFE65100),
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .bold,
-                                                              fontSize: 13)),
-                                                    )
-                                                  else if (isSkipped)
-                                                    const Padding(
-                                                      padding: EdgeInsets.only(
-                                                          right: 8.0),
-                                                      child: Text('Skipped',
-                                                          style: TextStyle(
-                                                              color: Color(
-                                                                  0xFFE65100),
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .bold,
-                                                              fontSize: 13)),
+                                                    Expanded(
+                                                      child: Text(
+                                                        task.details ??
+                                                            'Task ${index + 1}',
+                                                        style: TextStyle(
+                                                          decoration: task
+                                                                      .status ||
+                                                                  isSkipped
+                                                              ? TextDecoration
+                                                                  .lineThrough
+                                                              : null,
+                                                          fontSize: 14,
+                                                          fontWeight:
+                                                              FontWeight.w500,
+                                                          color: isSkipped
+                                                              ? const Color(
+                                                                  0xFFE65100)
+                                                              : (task.status
+                                                                  ? Colors.grey
+                                                                  : const Color(
+                                                                      0xFF1A1A2E)),
+                                                        ),
+                                                      ),
                                                     ),
-                                                ],
+                                                    if (!isSkipped)
+                                                      TextButton(
+                                                        onPressed: () {
+                                                          if (!(_isChildClockedIn ||
+                                                              _isStandaloneClockedIn)) {
+                                                            _showSnackBar(
+                                                                'Please clock in to start tasks',
+                                                                isError: true);
+                                                            return;
+                                                          }
+                                                          _promptSkipTask(task);
+                                                        },
+                                                        child: const Text(
+                                                            'Skip',
+                                                            style: TextStyle(
+                                                                color: Color(
+                                                                    0xFFE65100),
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .bold,
+                                                                fontSize: 13)),
+                                                      )
+                                                    else if (isSkipped)
+                                                      const Padding(
+                                                        padding:
+                                                            EdgeInsets.only(
+                                                                right: 8.0),
+                                                        child: Text('Skipped',
+                                                            style: TextStyle(
+                                                                color: Color(
+                                                                    0xFFE65100),
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .bold,
+                                                                fontSize: 13)),
+                                                      ),
+                                                  ],
+                                                ),
                                               ),
                                             ),
                                           ),

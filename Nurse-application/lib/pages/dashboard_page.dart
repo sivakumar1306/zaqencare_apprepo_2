@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,13 +10,13 @@ import 'employee_info_page.dart';
 import 'shift_page.dart';
 import 'clock_in_out_page.dart';
 import 'login_page.dart';
-import 'reports_page.dart'; // ✅ Added import
-import 'unified_reports_form.dart'; // ✅ Import unified reports form
+import 'reports_page.dart';
+import 'unified_reports_form.dart';
+import 'clients_page.dart'; // ✅ NEW
 import '../widgets/chatbot_button.dart';
 import '../services/shift_offer_helper.dart';
 import 'shift_offers_page.dart';
 import '../widgets/custom_loading_screen.dart';
-import '../constants/tables.dart';
 import '../services/auth_service.dart';
 
 class DashboardPage extends StatefulWidget {
@@ -75,13 +74,8 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<void> _signOut() async {
     try {
-      // ✅ Step 1: Call AuthService logout
       await AuthService.logout();
-
-      // ✅ Step 2: Dispose shift offer system
       disposeShiftOfferSystem();
-
-      // ✅ Step 3: Navigate to login
       if (mounted) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (context) => const LoginPage()),
@@ -97,9 +91,7 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const CustomLoadingScreen(
-        message: 'Loading dashboard...',
-      );
+      return const CustomLoadingScreen(message: 'Loading dashboard...');
     }
 
     if (_employee == null) {
@@ -165,31 +157,26 @@ class _DashboardPageState extends State<DashboardPage> {
                           duration: const Duration(milliseconds: 375),
                           childAnimationBuilder: (widget) => SlideAnimation(
                             verticalOffset: 50.0,
-                            child: FadeInAnimation(
-                              child: widget,
-                            ),
+                            child: FadeInAnimation(child: widget),
                           ),
                           children: [
-                            // SECTION 1: PRIMARY (Schedule)
+                            // ── My Schedule (featured) ──────────────────────
                             _DashboardCard(
                               title: 'My Schedule',
                               subtitle: 'View upcoming shifts',
                               icon: Icons.calendar_month_rounded,
                               color: Colors.blue.shade700,
-                              isFeatured: true, // New property for big cards
+                              isFeatured: true,
                               onTap: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (context) =>
-                                        ShiftPage(employee: _employee!),
-                                  ),
-                                );
+                                Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (context) =>
+                                      ShiftPage(employee: _employee!),
+                                ));
                               },
                             ),
                             const SizedBox(height: 16),
 
-                            const SizedBox(height: 16),
-
+                            // ── Clock In/Out + Reports ──────────────────────
                             Row(
                               children: [
                                 Expanded(
@@ -198,12 +185,11 @@ class _DashboardPageState extends State<DashboardPage> {
                                     icon: Icons.timer_outlined,
                                     color: Colors.orange.shade700,
                                     onTap: () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (context) => ClockInOutPage(
-                                              employee: _employee!),
-                                        ),
-                                      );
+                                      Navigator.of(context)
+                                          .push(MaterialPageRoute(
+                                        builder: (context) => ClockInOutPage(
+                                            employee: _employee!),
+                                      ));
                                     },
                                   ),
                                 ),
@@ -214,12 +200,11 @@ class _DashboardPageState extends State<DashboardPage> {
                                     icon: Icons.bar_chart_rounded,
                                     color: Colors.purple.shade700,
                                     onTap: () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              ReportsPage(employee: _employee!),
-                                        ),
-                                      );
+                                      Navigator.of(context)
+                                          .push(MaterialPageRoute(
+                                        builder: (context) =>
+                                            ReportsPage(employee: _employee!),
+                                      ));
                                     },
                                   ),
                                 ),
@@ -227,7 +212,7 @@ class _DashboardPageState extends State<DashboardPage> {
                             ),
                             const SizedBox(height: 16),
 
-                            // SECTION 3: MANAGEMENT & INFO
+                            // ── New Report + Profile ────────────────────────
                             Row(
                               children: [
                                 Expanded(
@@ -236,12 +221,11 @@ class _DashboardPageState extends State<DashboardPage> {
                                     icon: Icons.add_task_rounded,
                                     color: Colors.teal.shade700,
                                     onTap: () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              const UnifiedReportsForm(),
-                                        ),
-                                      );
+                                      Navigator.of(context)
+                                          .push(MaterialPageRoute(
+                                        builder: (context) =>
+                                            const UnifiedReportsForm(),
+                                      ));
                                     },
                                   ),
                                 ),
@@ -252,13 +236,11 @@ class _DashboardPageState extends State<DashboardPage> {
                                     icon: Icons.person_outline_rounded,
                                     color: Colors.indigo.shade700,
                                     onTap: () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (context) =>
-                                              EmployeeInfoPage(
-                                                  employee: _employee!),
-                                        ),
-                                      );
+                                      Navigator.of(context)
+                                          .push(MaterialPageRoute(
+                                        builder: (context) => EmployeeInfoPage(
+                                            employee: _employee!),
+                                      ));
                                     },
                                   ),
                                 ),
@@ -266,7 +248,7 @@ class _DashboardPageState extends State<DashboardPage> {
                             ),
                             const SizedBox(height: 16),
 
-                            // SECTION 4: SHIFT OFFERS
+                            // ── Shift Offers + Clients ──────────────────────
                             Row(
                               children: [
                                 Expanded(
@@ -275,12 +257,27 @@ class _DashboardPageState extends State<DashboardPage> {
                                     icon: Icons.local_offer_rounded,
                                     color: Colors.deepPurple.shade700,
                                     onTap: () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (context) => ShiftOffersPage(
-                                              employee: _employee!),
-                                        ),
-                                      );
+                                      Navigator.of(context)
+                                          .push(MaterialPageRoute(
+                                        builder: (context) => ShiftOffersPage(
+                                            employee: _employee!),
+                                      ));
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                // ── NEW: Clients card ───────────────────────
+                                Expanded(
+                                  child: _DashboardCard(
+                                    title: 'Clients',
+                                    icon: Icons.people_outline_rounded,
+                                    color: Colors.green.shade700,
+                                    onTap: () {
+                                      Navigator.of(context)
+                                          .push(MaterialPageRoute(
+                                        builder: (context) =>
+                                            ClientsPage(employee: _employee!),
+                                      ));
                                     },
                                   ),
                                 ),
@@ -296,6 +293,8 @@ class _DashboardPageState extends State<DashboardPage> {
               ),
             ),
           ),
+
+          // ── SOS FAB ──────────────────────────────────────────────────────
           Positioned(
             bottom: 24,
             left: 0,
@@ -304,10 +303,7 @@ class _DashboardPageState extends State<DashboardPage> {
               child: FloatingActionButton(
                 backgroundColor: Colors.red,
                 onPressed: () async {
-                  final Uri launchUri = Uri(
-                    scheme: 'tel',
-                    path: '911',
-                  );
+                  final Uri launchUri = Uri(scheme: 'tel', path: '911');
                   try {
                     await launchUrl(launchUri);
                   } catch (e) {
@@ -434,7 +430,7 @@ class _DashboardCard extends StatelessWidget {
                 child: const Text('View Now',
                     style: TextStyle(
                         color: Colors.white, fontWeight: FontWeight.bold)),
-              )
+              ),
             ],
           ),
         ),
@@ -451,11 +447,7 @@ class _DashboardCard extends StatelessWidget {
               ),
             ],
           ),
-          child: Icon(
-            icon,
-            size: 48,
-            color: color,
-          ),
+          child: Icon(icon, size: 48, color: color),
         ),
       ],
     );
@@ -478,11 +470,7 @@ class _DashboardCard extends StatelessWidget {
               ),
             ],
           ),
-          child: Icon(
-            icon,
-            size: 32,
-            color: color,
-          ),
+          child: Icon(icon, size: 32, color: color),
         ),
         const SizedBox(height: 16),
         Text(

@@ -5,9 +5,7 @@ import '../models/employee.dart';
 import '../models/shift.dart';
 import '../main.dart';
 import 'time_tracking_page.dart';
-import 'shift_page.dart';
 import '../widgets/custom_loading_screen.dart';
-import '../services/care_plan_service.dart';
 import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
 import '../services/app_toast_service.dart';
@@ -22,18 +20,16 @@ class ClockInOutPage extends StatefulWidget {
 }
 
 class _ClockInOutPageState extends State<ClockInOutPage> {
-  final _service = CarePlanService();
   bool _isLoading = true;
 
   List<Shift> _payrollBlocks = [];
+  List<Shift> _completedBlocks = [];
   Map<int, List<Shift>> _blockChildren = {};
 
   Shift? _clockedInShift;
   bool _showShiftListInsteadOfActiveSession = false;
 
   // ─── Canada/Eastern today string ─────────────────────────────────────────
-  // Shifts are scheduled in Canada time. Always use Toronto date so a tester
-  // in Chennai (or any other timezone) gets the correct "today" for shifts.
   static String _todayStringCanada() {
     final toronto = tz.getLocation('America/Toronto');
     final now = tz.TZDateTime.now(toronto);
@@ -54,13 +50,10 @@ class _ClockInOutPageState extends State<ClockInOutPage> {
     setState(() => _isLoading = true);
 
     try {
-      // Always compare against Canada/Eastern date — shifts are in Canada time.
       final todayStr = _todayStringCanada();
       debugPrint('🗓 ClockInOutPage: todayStr (Canada) = $todayStr');
 
       // 1. Check for active shift — scoped to TODAY only.
-      //    Without the date filter, a stale clocked-in shift from a previous
-      //    day can surface and block the nurse from starting a new shift.
       final activeResponse = await supabase
           .from('shift')
           .select('''
@@ -74,46 +67,92 @@ client:client_final!fk_shift_client(
 )
 ''')
           .eq('emp_id', widget.employee.empId)
-          .eq('date', todayStr) // ← only today's shifts can be "active"
+          .eq('date', todayStr)
           .inFilter('shift_status',
               ['Clocked in', 'clocked_in', 'active', 'in_progress'])
           .order('shift_start_time', ascending: false)
           .limit(1)
           .maybeSingle();
 
-      debugPrint('Active Response: ${jsonEncode(activeResponse)}');
-
       _clockedInShift =
           activeResponse != null ? Shift.fromJson(activeResponse) : null;
 
-      // 2. Fetch all shifts for today using Canada date
-      final allShifts = await _service.getAllShiftsToday(widget.employee.empId);
+      // 2. Fetch ALL today's shifts including completed ones.
+      //    CarePlanService.getAllShiftsToday() is NOT used here because it
+      //    hard-filters out 'Clocked out' / 'completed' statuses.
+      final allBlocksRaw = await supabase
+          .from('shift')
+          .select('*, client:client_final!fk_shift_client(*)')
+          .eq('emp_id', widget.employee.empId)
+          .eq('date', todayStr)
+          .inFilter('shift_status', [
+        'Scheduled',
+        'Assigned',
+        'Accepted',
+        'Clocked in',
+        'clocked_in',
+        'active',
+        'in_progress',
+        'Clocked out',
+        'clocked_out',
+        'completed',
+        'Completed',
+        'ended',
+        'Ended',
+        'cancelled',
+        'Cancelled',
+      ]).order('shift_start_time', ascending: true);
 
-      List<Shift> blocks = [];
+      final allShifts = (allBlocksRaw as List)
+          .map((s) => Shift.fromJson(s as Map<String, dynamic>))
+          .toList();
+
+      List<Shift> active = [];
+      List<Shift> completed = [];
       Map<int, List<Shift>> children = {};
 
       for (var s in allShifts) {
-        if (s.isBlock) {
-          blocks.add(s);
-        } else if (s.isBlockChild) {
+        if (s.isBlockChild) {
           children.putIfAbsent(s.parentBlockId!, () => []).add(s);
+          continue;
+        }
+        if (!s.isBlock) continue; // skip standalones
+
+        final status = s.shiftStatus?.toLowerCase().trim() ?? '';
+        final isClosed = status == 'clocked out' ||
+            status == 'clocked_out' ||
+            status == 'completed' ||
+            status == 'ended' ||
+            status == 'cancelled' ||
+            status == 'canceled';
+
+        if (isClosed) {
+          completed.add(s);
+        } else {
+          active.add(s);
         }
       }
 
-      blocks.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
-          .compareTo(_parseTimeMinutes(b.shiftStartTime)));
-
       setState(() {
-        _payrollBlocks = blocks;
+        _payrollBlocks = active;
+        _completedBlocks = completed;
         _blockChildren = children;
         _isLoading = false;
       });
     } catch (e) {
-      debugPrint('Error loading clock in data: $e');
+      final isNoInternet = e.toString().contains('SocketException') ||
+          e.toString().contains('Failed host lookup') ||
+          e.toString().contains('ClientException');
+
       if (mounted) {
         setState(() => _isLoading = false);
-        context.showSnackBar('Error: $e', isError: true);
+        context.showSnackBar(
+          isNoInternet ? 'No internet connection.' : 'Error: $e',
+          isError: true,
+        );
       }
+
+      if (!isNoInternet) debugPrint('Error loading clock in data: $e');
     }
   }
 
@@ -309,6 +348,7 @@ client:client_final!fk_shift_client(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
           children: [
+            // ── PAYROLL BLOCKS ──────────────────────────────────────────────
             Row(
               children: [
                 Container(
@@ -356,6 +396,32 @@ client:client_final!fk_shift_client(
               )
             else
               ..._payrollBlocks.map((b) => _buildBlockCard(b)),
+
+            // ── TODAY'S HISTORY ─────────────────────────────────────────────
+            if (_completedBlocks.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Container(
+                    width: 4,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade400,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text("Today's History",
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.grey.shade700,
+                          letterSpacing: -0.3)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ..._completedBlocks.map((b) => _buildCompletedBlockCard(b)),
+            ],
           ],
         ),
       ),
@@ -363,6 +429,8 @@ client:client_final!fk_shift_client(
   }
 
   Widget _buildBlockCard(Shift block) {
+    final childCount = _blockChildren[block.shiftId]?.length ?? 0;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
@@ -417,13 +485,15 @@ client:client_final!fk_shift_client(
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
                       const SizedBox(height: 4),
-                      Text('${block.date} • ${block.formattedTimeRange}',
-                          style: TextStyle(
-                              color: Colors.grey.shade500,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w400),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis),
+                      Text(
+                        '${block.formattedTimeRange}${childCount > 0 ? ' • $childCount client${childCount == 1 ? '' : 's'}' : ''}',
+                        style: TextStyle(
+                            color: Colors.grey.shade500,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w400),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ],
                   ),
                 ),
@@ -441,6 +511,83 @@ client:client_final!fk_shift_client(
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildCompletedBlockCard(Shift block) {
+    final childCount = _blockChildren[block.shiftId]?.length ?? 0;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: Colors.green.shade50,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(Icons.check_circle_outline_rounded,
+                color: Colors.green.shade600, size: 24),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(block.department ?? 'Block Assignment',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                        color: Color(0xFF1A1A2E),
+                        letterSpacing: -0.2),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 4),
+                Text(
+                  '${block.formattedTimeRange}${childCount > 0 ? ' • $childCount client${childCount == 1 ? '' : 's'}' : ''}',
+                  style: TextStyle(
+                      color: Colors.grey.shade500,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w400),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: Colors.green.shade50,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.green.shade200),
+            ),
+            child: Text(
+              'Completed',
+              style: TextStyle(
+                color: Colors.green.shade700,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -1,5 +1,5 @@
 {
-    "cmake.sourceDirectory": "/Users/bazingacooper2/Desktop/application/Nurse-application/linux",
+    "cmake.sourceDirectory": "C:/Users/sivakumar/OneDrive/Desktop/zaqencare_app/Nurse-application/linux",
     "deno.enable": true,
     "java.configuration.updateBuildConfiguration": "automatic"
 }
