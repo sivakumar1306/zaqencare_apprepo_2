@@ -274,6 +274,25 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
               debugPrint(
                   'Skipping stale closed session restore: ${shift.shiftId}');
             }
+            // Close the orphaned time_logs row — shift is closed on server
+            // but the app never got to stamp clock_out_time.
+            final orphanLogId = log['id'].toString();
+            try {
+              await supabase
+                  .from('time_logs')
+                  .update({
+                    'clock_out_time': DateTime.now().toUtc().toIso8601String(),
+                    'updated_at': DateTime.now().toUtc().toIso8601String(),
+                  })
+                  .eq('id', orphanLogId)
+                  .filter('clock_out_time', 'is', null);
+              if (kDebugMode) {
+                debugPrint(
+                    '🧹 Closed orphaned time_log $orphanLogId for shift ${shift.shiftId}');
+              }
+            } catch (e) {
+              debugPrint('⚠️ Failed to close orphaned time_log: $e');
+            }
             continue;
           }
           final logId = log['id'].toString();
@@ -848,16 +867,34 @@ care_plans!care_plans_client_id_fkey(
       final alreadyClockedIn =
           _isShiftActuallyClockedIn(matchedShift, logIdForMatched);
       if (alreadyClockedIn) return;
-
-      // Decide whether to auto clock-in
+// Decide whether to auto clock-in
       bool shouldAutoClockIn = false;
 
-      if (matchedShift.isStandalone && !_isClockedIn) {
-        shouldAutoClockIn = true;
-      } else if (matchedShift.isBlockChild &&
-          _isParentClockedIn &&
-          !_isChildClockedIn) {
-        shouldAutoClockIn = true;
+// 🔴 NEW: check from DB (source of truth)
+      final empId = await SessionManager.getEmpId();
+      if (empId == null) return;
+
+      final existingLog = await supabase
+          .from('time_logs')
+          .select('id')
+          .eq('emp_id', empId)
+          .eq('shift_id', matchedShift.shiftId)
+          .filter('clock_out_time', 'is', 'null')
+          .limit(1);
+
+      final hasOpenLog = existingLog.isNotEmpty;
+// Existing check
+      final isMatchedShiftClosed = _isShiftClosed(matchedShift.shiftStatus);
+
+// ✅ FINAL CONDITION
+      if (!isMatchedShiftClosed && !hasOpenLog) {
+        if (matchedShift.isStandalone && !_isClockedIn) {
+          shouldAutoClockIn = true;
+        } else if (matchedShift.isBlockChild &&
+            _isParentClockedIn &&
+            !_isChildClockedIn) {
+          shouldAutoClockIn = true;
+        }
       }
 
       if (shouldAutoClockIn) {
@@ -1733,9 +1770,7 @@ care_plans!care_plans_client_id_fkey(
     if (shiftToClock == null) return;
 
     // Set guard BEFORE any await, so a second tap during the await can't enter.
-    if (_isManualClockingIn ||
-        _isManualClockingOut ||
-        _isAutoClockingOut) {
+    if (_isManualClockingIn || _isManualClockingOut || _isAutoClockingOut) {
       if (kDebugMode) {
         debugPrint(
             '🚫 MANUAL CLOCK IN blocked — another transition in progress');
@@ -1763,10 +1798,6 @@ care_plans!care_plans_client_id_fkey(
       final nowUtc = DateTime.now().toUtc();
       final empId = (await SessionManager.getEmpId()) ?? shiftToClock.empId;
       if (empId == null) return;
-
-      await supabase
-          .from('employee_final')
-          .update({'Employee_status': 'Active'}).eq('emp_id', empId);
 
       await supabase.from('shift').update({
         'clock_in': nowUtc.toIso8601String(),
@@ -1934,23 +1965,6 @@ care_plans!care_plans_client_id_fkey(
 
       // Reset employee status to Inactive when the day is fully done
       // (no other active shifts remain after this clock-out)
-      if (empId != null && shiftToClock.isBlock && !shiftToClock.isBlockChild) {
-        // Parent block ending = day ending
-        try {
-          await supabase
-              .from('employee_final')
-              .update({'Employee_status': 'Inactive'}).eq('emp_id', empId);
-        } catch (_) {}
-      } else if (empId != null && shiftToClock.isStandalone) {
-        // Standalone ending and no parent block active
-        if (!_isParentClockedIn) {
-          try {
-            await supabase
-                .from('employee_final')
-                .update({'Employee_status': 'Inactive'}).eq('emp_id', empId);
-          } catch (_) {}
-        }
-      }
 
       if (!mounted) return;
       setState(() {
