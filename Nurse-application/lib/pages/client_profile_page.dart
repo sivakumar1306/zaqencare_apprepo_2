@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../main.dart';
 import '../models/employee.dart';
 import '../services/app_toast_service.dart';
+import 'package:nurse_tracking_app/services/session.dart';
 
 class ClientProfilePage extends StatefulWidget {
   final int clientId;
@@ -740,6 +742,11 @@ care_plans!care_plans_client_id_fkey(
   }
 
   // ── ADD NOTE ──────────────────────────────────────────────────────────────
+  // Must match the prepend + Toronto-timestamp + session-author shape used by
+  // time_tracking_page.dart and the Flask backend's
+  // /client/<id>/progress-note endpoint. Otherwise notes added from this
+  // page end up at the bottom of the list (the reader at line ~832 renders
+  // in raw array order) and timestamp sorts don't line up.
   Future<void> _addNote() async {
     final text = _noteController.text.trim();
     if (text.isEmpty) return;
@@ -747,22 +754,41 @@ care_plans!care_plans_client_id_fkey(
     setState(() => _isSavingNote = true);
 
     try {
-      final authorName = [
+      // 1. Toronto-local timestamp with explicit ±HH:MM offset (same format
+      //    that time_tracking_page.dart writes, so date strings are
+      //    comparable across writers).
+      final toronto = tz.getLocation('America/Toronto');
+      final nowToronto = tz.TZDateTime.now(toronto);
+      final offset = nowToronto.timeZoneOffset;
+      final hours = offset.inHours.abs().toString().padLeft(2, '0');
+      final mins = (offset.inMinutes.abs() % 60).toString().padLeft(2, '0');
+      final sign = offset.isNegative ? '-' : '+';
+      final isoStr =
+          "${nowToronto.toIso8601String().substring(0, 19)}$sign$hours:$mins";
+
+      // 2. Session-based author (falls back to the widget-supplied employee
+      //    name only if the session has no full name set).
+      final sessionName = await SessionManager.getFullName();
+      final widgetName = [
         widget.employee.firstName,
-        widget.employee.lastName
-      ].where((e) => e.isNotEmpty).join(' ').isNotEmpty
-          ? "${widget.employee.firstName} ${widget.employee.lastName}"
-          : "Unknown";
+        widget.employee.lastName,
+      ].where((e) => e.isNotEmpty).join(' ');
+      final authorDisplayName = (sessionName.isNotEmpty && sessionName != 'Nurse')
+          ? sessionName
+          : (widgetName.isNotEmpty ? widgetName : 'FLW Worker');
 
       final newNote = {
-        "id": DateTime.now().millisecondsSinceEpoch,
-        "note": text,
-        "author": authorName,
-        "date": DateTime.now().toIso8601String(),
-        "timestamp": DateTime.now().toIso8601String(),
+        'id': nowToronto.millisecondsSinceEpoch,
+        'note': text,
+        'date': isoStr,
+        'timestamp': isoStr,
+        'author': authorDisplayName,
       };
 
-      final updatedNotes = [..._progressNotes, newNote];
+      // 3. PREPEND — matches backend (app.py:3802) and time_tracking_page
+      //    (line 2213). Previously this page appended, which buried new
+      //    notes at the bottom of the reader's list.
+      final updatedNotes = [newNote, ..._progressNotes];
 
       await supabase
           .from('client_final')
