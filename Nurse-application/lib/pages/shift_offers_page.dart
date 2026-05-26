@@ -398,7 +398,7 @@ class _ShiftOffersPageState extends State<ShiftOffersPage>
             if (offer.isPending)
               Container(
                 padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(color: const Color(0xFFF8F9FB), borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20))),
+                decoration: const BoxDecoration(color: Color(0xFFF8F9FB), borderRadius: BorderRadius.vertical(bottom: Radius.circular(20))),
                 child: Row(
                   children: [
                     Expanded(

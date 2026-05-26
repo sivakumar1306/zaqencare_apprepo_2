@@ -63,17 +63,19 @@ class _ClientDetailsScreenState extends State<ClientDetailsScreen> {
     });
     try {
       final data = await _service.getClientDetails(widget.clientId);
-      if (mounted)
+      if (mounted) {
         setState(() {
           _client = data;
           _loading = false;
         });
+      }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _error = e.toString();
           _loading = false;
         });
+      }
     }
   }
 
@@ -96,8 +98,9 @@ class _ClientDetailsScreenState extends State<ClientDetailsScreen> {
 
   String _initials(String name) {
     final parts = name.trim().split(RegExp(r'\s+'));
-    if (parts.length >= 2)
+    if (parts.length >= 2) {
       return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    }
     return name.isNotEmpty ? name[0].toUpperCase() : '?';
   }
 
@@ -132,8 +135,9 @@ class _ClientDetailsScreenState extends State<ClientDetailsScreen> {
       for (final item in raw) {
         if (item == null) continue;
         if (item is String) {
-          if (item.trim().isNotEmpty)
+          if (item.trim().isNotEmpty) {
             notes.add(_ProgressNote(text: item.trim()));
+          }
         } else if (item is Map) {
           final text = (item['note'] ??
                   item['text'] ??
@@ -150,8 +154,9 @@ class _ClientDetailsScreenState extends State<ClientDetailsScreen> {
               (item['author'] ?? item['nurse'] ?? item['created_by'] ?? '')
                   .toString()
                   .trim();
-          if (text.isNotEmpty)
+          if (text.isNotEmpty) {
             notes.add(_ProgressNote(text: text, date: date, author: author));
+          }
         }
       }
       return notes;

@@ -316,8 +316,8 @@ class _IncidentReportFormWidgetState extends State<IncidentReportFormWidget> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFFFDADA)),
             ),
-            child: Row(
-              children: const [
+            child: const Row(
+              children: [
                 Icon(Icons.warning_amber_rounded,
                     color: Color(0xFFD32F2F), size: 20),
                 SizedBox(width: 12),

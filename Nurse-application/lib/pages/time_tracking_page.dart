@@ -2208,7 +2208,9 @@ care_plans!care_plans_client_id_fkey(
       final mins = (offset.inMinutes.abs() % 60).toString().padLeft(2, '0');
       final sign = offset.isNegative ? '-' : '+';
       final isoStr =
-          "${nowToronto.toIso8601String().substring(0, 19)}$sign$hours:$mins";
+          '${nowToronto.year}-${nowToronto.month.toString().padLeft(2, '0')}-${nowToronto.day.toString().padLeft(2, '0')}'
+          'T${nowToronto.hour.toString().padLeft(2, '0')}:${nowToronto.minute.toString().padLeft(2, '0')}:${nowToronto.second.toString().padLeft(2, '0')}'
+          '$sign$hours:$mins';
 
       final authorName = await SessionManager.getFullName();
       final authorDisplayName = (authorName.isEmpty || authorName == 'Nurse')
@@ -2381,14 +2383,46 @@ care_plans!care_plans_client_id_fkey(
             child: ElevatedButton(
               onPressed: (_isManualClockingOut || _isAutoClockingOut)
                   ? null
-                  : () {
+                  : () async {
                       if (!_allTasksCompleted) {
                         _showSnackBar('Complete all tasks before clocking out',
                             isError: true);
                         return;
                       }
-                      _wasAutoClockIn = false;
-                      _manualClockOut(targetShift: _activeChildShift);
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
+                          title: const Row(children: [
+                            Icon(Icons.logout_rounded,
+                                color: Color(0xFFD32F2F)),
+                            SizedBox(width: 8),
+                            Text('Clock Out'),
+                          ]),
+                          content: Text(
+                              'End visit with ${_activeChildShift?.client?.fullName ?? 'this client'}?'),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Cancel')),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFD32F2F),
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('Clock Out'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed == true) {
+                        _wasAutoClockIn = false;
+                        _manualClockOut(targetShift: _activeChildShift);
+                      }
                     },
               style: ElevatedButton.styleFrom(
                 backgroundColor: !_allTasksCompleted
@@ -2438,14 +2472,44 @@ care_plans!care_plans_client_id_fkey(
             child: ElevatedButton(
               onPressed: (_isManualClockingIn || _isAutoClockingIn)
                   ? null
-                  : () {
+                  : () async {
                       if (!insideGeofence) {
                         _showSnackBar('You are not inside the client geofence',
                             isError: true);
                         return;
                       }
-                      _wasAutoClockIn = false;
-                      _manualClockIn(targetShift: shift);
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
+                          title: const Row(children: [
+                            Icon(Icons.login_rounded, color: Color(0xFF4CAF50)),
+                            SizedBox(width: 8),
+                            Text('Clock In'),
+                          ]),
+                          content: Text(
+                              'Clock in for visit with ${shift.client?.fullName ?? 'this client'}?'),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Cancel')),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF4CAF50),
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10))),
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('Clock In'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed == true) {
+                        _wasAutoClockIn = false;
+                        _manualClockIn(targetShift: shift);
+                      }
                     },
               style: ElevatedButton.styleFrom(
                 backgroundColor: insideGeofence
@@ -2850,11 +2914,60 @@ care_plans!care_plans_client_id_fkey(
                                       onPressed: (_isManualClockingIn ||
                                               _isAutoClockingIn)
                                           ? null
-                                          : () {
-                                              _wasAutoClockIn = false;
-                                              _manualClockIn(
-                                                  targetShift:
-                                                      _activeParentShift);
+                                          : () async {
+                                              final confirmed =
+                                                  await showDialog<bool>(
+                                                context: context,
+                                                builder: (ctx) => AlertDialog(
+                                                  shape: RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              16)),
+                                                  title: const Row(children: [
+                                                    Icon(
+                                                        Icons
+                                                            .play_arrow_rounded,
+                                                        color:
+                                                            Color(0xFF1A73E8)),
+                                                    SizedBox(width: 8),
+                                                    Text('Start Payroll Day'),
+                                                  ]),
+                                                  content: const Text(
+                                                      'Are you ready to start your payroll session for today?'),
+                                                  actions: [
+                                                    TextButton(
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                                ctx, false),
+                                                        child: const Text(
+                                                            'Cancel')),
+                                                    ElevatedButton(
+                                                      style: ElevatedButton.styleFrom(
+                                                          backgroundColor:
+                                                              const Color(
+                                                                  0xFF1A73E8),
+                                                          foregroundColor:
+                                                              Colors.white,
+                                                          shape: RoundedRectangleBorder(
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                          10))),
+                                                      onPressed: () =>
+                                                          Navigator.pop(
+                                                              ctx, true),
+                                                      child:
+                                                          const Text('Start'),
+                                                    ),
+                                                  ],
+                                                ),
+                                              );
+                                              if (confirmed == true) {
+                                                _wasAutoClockIn = false;
+                                                _manualClockIn(
+                                                    targetShift:
+                                                        _activeParentShift);
+                                              }
                                             },
                                       icon: _isManualClockingIn
                                           ? const SizedBox(
@@ -2892,10 +3005,61 @@ care_plans!care_plans_client_id_fkey(
                                                   _isAutoClockingOut ||
                                                   _isChildClockedIn)
                                               ? null
-                                              : () {
-                                                  _manualClockOut(
-                                                      targetShift:
-                                                          _activeParentShift);
+                                              : () async {
+                                                  final confirmed =
+                                                      await showDialog<bool>(
+                                                    context: context,
+                                                    builder: (ctx) =>
+                                                        AlertDialog(
+                                                      shape:
+                                                          RoundedRectangleBorder(
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                          16)),
+                                                      title:
+                                                          const Row(children: [
+                                                        Icon(Icons.stop_rounded,
+                                                            color: Color(
+                                                                0xFFD32F2F)),
+                                                        SizedBox(width: 8),
+                                                        Text('End Payroll Day'),
+                                                      ]),
+                                                      content: const Text(
+                                                          'Are you sure you want to end your payroll session?'),
+                                                      actions: [
+                                                        TextButton(
+                                                            onPressed: () =>
+                                                                Navigator.pop(
+                                                                    ctx, false),
+                                                            child: const Text(
+                                                                'Cancel')),
+                                                        ElevatedButton(
+                                                          style: ElevatedButton.styleFrom(
+                                                              backgroundColor:
+                                                                  const Color(
+                                                                      0xFFD32F2F),
+                                                              foregroundColor:
+                                                                  Colors.white,
+                                                              shape: RoundedRectangleBorder(
+                                                                  borderRadius:
+                                                                      BorderRadius
+                                                                          .circular(
+                                                                              10))),
+                                                          onPressed: () =>
+                                                              Navigator.pop(
+                                                                  ctx, true),
+                                                          child: const Text(
+                                                              'End Day'),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  );
+                                                  if (confirmed == true) {
+                                                    _manualClockOut(
+                                                        targetShift:
+                                                            _activeParentShift);
+                                                  }
                                                 },
                                           icon: _isManualClockingOut
                                               ? const SizedBox(

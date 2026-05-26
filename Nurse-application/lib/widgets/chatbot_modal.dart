@@ -477,7 +477,7 @@ class _ChatbotModalState extends State<ChatbotModal> {
                   const Text('Leave Type', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.grey)),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
-                    value: selectedLeaveType,
+                    initialValue: selectedLeaveType,
                     style: const TextStyle(color: Color(0xFF1A1A2E), fontSize: 15, fontWeight: FontWeight.w500),
                     decoration: InputDecoration(
                       hintText: 'Select leave type',

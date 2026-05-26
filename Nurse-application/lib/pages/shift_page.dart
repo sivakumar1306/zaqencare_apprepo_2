@@ -6,7 +6,6 @@ import '../models/employee.dart';
 import '../models/shift.dart';
 import 'package:nurse_tracking_app/services/session.dart';
 import '../widgets/tasks_dialog.dart';
-import '../widgets/custom_loading_screen.dart';
 import 'block_slots_screen.dart';
 import '../widgets/shift_card_widgets.dart';
 import 'client_details_screen.dart';
@@ -339,7 +338,7 @@ class _ShiftPageState extends State<ShiftPage> {
         }
 
         final matchesStatus = _selectedStatuses.isEmpty
-            ? true
+            ? (status != 'deleted')
             : _selectedStatuses.contains(status);
 
         return matchesDate && matchesStatus;

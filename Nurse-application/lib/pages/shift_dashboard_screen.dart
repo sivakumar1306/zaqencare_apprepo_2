@@ -5,8 +5,6 @@ import '../models/employee.dart';
 import '../services/care_plan_service.dart';
 import '../widgets/shift_card_widgets.dart';
 import 'block_slots_screen.dart';
-import 'task_list_screen.dart';
-import 'client_details_screen.dart';
 
 /// ✅ ShiftDashboardScreen
 /// Displays today's schedule for the logged-in employee.
@@ -21,11 +19,10 @@ class ShiftDashboardScreen extends StatefulWidget {
 
 class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
   final _service = CarePlanService();
-  
+
   List<Shift> _blocks = [];
   Map<int, List<Shift>> _blockChildren = {};
 
-  
   bool _loading = true;
   String? _error;
 
@@ -42,7 +39,7 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
     });
     try {
       final shifts = await _service.getAllShiftsToday(widget.employee.empId);
-      
+
       List<Shift> blocks = [];
       Map<int, List<Shift>> children = {};
       List<Shift> standalone = [];
@@ -55,11 +52,22 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
         }
       }
 
+      // Filter out closed/deleted blocks
+      const closedStatuses = {
+        'deleted',
+        'cancelled',
+        'canceled',
+        'completed',
+        'ended',
+        'clocked_out',
+        'clocked out',
+      };
+      blocks.removeWhere(
+          (b) => closedStatuses.contains(b.shiftStatus?.toLowerCase().trim()));
 
-      
       // Sort blocks by time
-      blocks.sort((a, b) => _parseTimeMinutes(a.shiftStartTime).compareTo(_parseTimeMinutes(b.shiftStartTime)));
-
+      blocks.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
+          .compareTo(_parseTimeMinutes(b.shiftStartTime)));
       if (mounted) {
         setState(() {
           _blocks = blocks;
@@ -125,7 +133,7 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
             Text(
               today,
               style: TextStyle(
-                color: Colors.white.withOpacity(0.6), 
+                color: Colors.white.withOpacity(0.6),
                 fontSize: 12,
               ),
             ),
@@ -145,7 +153,8 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
 
   Widget _buildBody() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: Color(0xFF1A1A2E)));
+      return const Center(
+          child: CircularProgressIndicator(color: Color(0xFF1A1A2E)));
     }
 
     if (_error != null) {
@@ -155,12 +164,17 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.error_outline_rounded, color: Colors.orange, size: 48),
+              const Icon(Icons.error_outline_rounded,
+                  color: Colors.orange, size: 48),
               const SizedBox(height: 16),
-              const Text('Failed to load schedule', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade600)),
+              const Text('Failed to load schedule',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              Text(_error!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey.shade600)),
               const SizedBox(height: 24),
-              ElevatedButton(onPressed: _loadShifts, child: const Text('Retry')),
+              ElevatedButton(
+                  onPressed: _loadShifts, child: const Text('Retry')),
             ],
           ),
         ),
@@ -172,9 +186,11 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.event_available_rounded, color: Colors.grey.shade300, size: 64),
+            Icon(Icons.event_available_rounded,
+                color: Colors.grey.shade300, size: 64),
             const SizedBox(height: 16),
-            const Text('No shifts for today', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('No shifts for today',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ],
         ),
       );
@@ -193,20 +209,20 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
             ..._blocks
                 .where((b) => _blockChildren.containsKey(b.shiftId))
                 .map((block) => _BlockParentCard(
-                  shift: block,
-                  onViewSlots: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => BlockSlotsScreen(
-                          blockShift: block,
-                          employee: widget.employee,
-                        ),
-                      ),
-                    );
-                    _loadShifts();
-                  },
-                )),
+                      shift: block,
+                      onViewSlots: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => BlockSlotsScreen(
+                              blockShift: block,
+                              employee: widget.employee,
+                            ),
+                          ),
+                        );
+                        _loadShifts();
+                      },
+                    )),
             const SizedBox(height: 32),
           ],
         ],
@@ -229,8 +245,8 @@ class _ShiftDashboardScreenState extends State<ShiftDashboardScreen> {
         Text(
           title,
           style: const TextStyle(
-            color: Color(0xFF1A1A2E), 
-            fontSize: 13, 
+            color: Color(0xFF1A1A2E),
+            fontSize: 13,
             fontWeight: FontWeight.w900,
             letterSpacing: 0.5,
           ),
@@ -280,11 +296,15 @@ class _BlockParentCard extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      const ShiftStatusBadge(label: 'BLOCK', color: Colors.purple),
+                      const ShiftStatusBadge(
+                          label: 'BLOCK', color: Colors.purple),
                       const Spacer(),
                       Text(
                         '#${shift.shiftId}',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade400),
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.grey.shade400),
                       ),
                     ],
                   ),
@@ -297,7 +317,8 @@ class _BlockParentCard extends StatelessWidget {
                           color: Colors.grey.shade50,
                           borderRadius: BorderRadius.circular(14),
                         ),
-                        child: Icon(Icons.grid_view_rounded, color: Colors.purple.shade400, size: 28),
+                        child: Icon(Icons.grid_view_rounded,
+                            color: Colors.purple.shade400, size: 28),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -312,7 +333,9 @@ class _BlockParentCard extends StatelessWidget {
                                 color: Color(0xFF1A1A2E),
                               ),
                             ),
-                            Text('Assigned Schedule', style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+                            Text('Assigned Schedule',
+                                style: TextStyle(
+                                    color: Colors.grey.shade600, fontSize: 13)),
                           ],
                         ),
                       ),
@@ -321,9 +344,11 @@ class _BlockParentCard extends StatelessWidget {
                   const SizedBox(height: 24),
                   Row(
                     children: [
-                      _buildInfo(Icons.calendar_today_rounded, shift.date ?? '', 'Date'),
+                      _buildInfo(Icons.calendar_today_rounded, shift.date ?? '',
+                          'Date'),
                       const SizedBox(width: 32),
-                      _buildInfo(Icons.access_time_rounded, shift.formattedTimeRange, 'Time'),
+                      _buildInfo(Icons.access_time_rounded,
+                          shift.formattedTimeRange, 'Time'),
                     ],
                   ),
                   const SizedBox(height: 24),
@@ -334,11 +359,13 @@ class _BlockParentCard extends StatelessWidget {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF1A1A2E),
                         foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
                         elevation: 0,
                       ),
                       icon: const Icon(Icons.visibility_outlined, size: 20),
-                      label: const Text('View Assigned Slots', style: TextStyle(fontWeight: FontWeight.bold)),
+                      label: const Text('View Assigned Slots',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: onViewSlots,
                     ),
                   ),
@@ -359,13 +386,21 @@ class _BlockParentCard extends StatelessWidget {
           children: [
             Icon(icon, size: 14, color: Colors.purple.shade400),
             const SizedBox(width: 6),
-            Text(label, style: TextStyle(color: Colors.grey.shade500, fontSize: 11, fontWeight: FontWeight.bold)),
+            Text(label,
+                style: TextStyle(
+                    color: Colors.grey.shade500,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold)),
           ],
         ),
         const SizedBox(height: 4),
         Padding(
           padding: const EdgeInsets.only(left: 20),
-          child: Text(text, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1A1A2E))),
+          child: Text(text,
+              style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  color: Color(0xFF1A1A2E))),
         ),
       ],
     );

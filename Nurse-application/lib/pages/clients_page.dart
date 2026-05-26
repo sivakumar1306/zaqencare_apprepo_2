@@ -121,8 +121,9 @@ class _ClientsPageState extends State<ClientsPage> {
   Color _riskColor(String? risk) {
     if (risk == null) return Colors.grey;
     final r = risk.toLowerCase();
-    if (r.contains('high') || r.contains('critical'))
+    if (r.contains('high') || r.contains('critical')) {
       return Colors.red.shade600;
+    }
     if (r.contains('med')) return Colors.orange.shade600;
     if (r.contains('low')) return Colors.green.shade600;
     return Colors.grey.shade600;
@@ -244,14 +245,16 @@ class _ClientsPageState extends State<ClientsPage> {
                           builder: (context) {
                             final items = _getGroupedItems();
                             return ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 12, 16, 24),
                               itemCount: items.length,
                               itemBuilder: (context, index) {
                                 final item = items[index];
                                 if (item is String) {
                                   return _buildSectionHeader(item);
                                 }
-                                return _buildClientCard(item as Map<String, dynamic>);
+                                return _buildClientCard(
+                                    item as Map<String, dynamic>);
                               },
                             );
                           },
@@ -268,7 +271,8 @@ class _ClientsPageState extends State<ClientsPage> {
 
     // 1. Sort clients alphabetically by full name
     final sorted = List<Map<String, dynamic>>.from(_filtered)
-      ..sort((a, b) => _fullName(a).toLowerCase().compareTo(_fullName(b).toLowerCase()));
+      ..sort((a, b) =>
+          _fullName(a).toLowerCase().compareTo(_fullName(b).toLowerCase()));
 
     // 2. Group into Map
     final grouped = <String, List<Map<String, dynamic>>>{};
@@ -286,11 +290,12 @@ class _ClientsPageState extends State<ClientsPage> {
 
     // 3. Create flat list with headers
     final List<dynamic> items = [];
-    final keys = grouped.keys.toList()..sort((a, b) {
-      if (a == '#') return 1;
-      if (b == '#') return -1;
-      return a.compareTo(b);
-    });
+    final keys = grouped.keys.toList()
+      ..sort((a, b) {
+        if (a == '#') return 1;
+        if (b == '#') return -1;
+        return a.compareTo(b);
+      });
 
     for (final key in keys) {
       items.add(key); // The Header

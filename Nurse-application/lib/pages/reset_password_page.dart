@@ -160,12 +160,12 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
                               border: Border.all(
                                   color: accentTeal.withOpacity(0.25)),
                             ),
-                            child: Row(
+                            child: const Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(Icons.medical_services_rounded,
+                                Icon(Icons.medical_services_rounded,
                                     size: 16, color: accentTeal),
-                                const SizedBox(width: 8),
+                                SizedBox(width: 8),
                                 Text('ZaqenCare',
                                     style: TextStyle(
                                         fontSize: 13,
@@ -232,7 +232,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
                                                         fontWeight:
                                                             FontWeight.bold,
                                                         color: effectiveTitle)),
-                                                Text(
+                                                const Text(
                                                     'Must be at least 8 characters',
                                                     style: TextStyle(
                                                         fontSize: 13,
@@ -367,8 +367,8 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0x221D9E75),
+          decoration: const BoxDecoration(
+            color: Color(0x221D9E75),
             shape: BoxShape.circle,
           ),
           child: const Icon(Icons.check_circle_rounded,

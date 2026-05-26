@@ -191,7 +191,7 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
         bodyPartsMap['Other_Details'] = _otherBodyPartController.text.trim();
       }
 
-      String? _val(TextEditingController c) {
+      String? val(TextEditingController c) {
         final text = c.text.trim();
         if (text.isEmpty || text.toUpperCase() == 'N/A' || text == 'Not Provided') {
           return null;
@@ -207,29 +207,29 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
         'injury_date': _injuryDate != null ? DateFormat('yyyy-MM-dd').format(_injuryDate!) : null,
         'injury_time': _injuryTime != null ? '${_injuryTime!.hour.toString().padLeft(2, '0')}:${_injuryTime!.minute.toString().padLeft(2, '0')}:00' : null,
         'reported_date': _dateReported != null ? DateFormat('yyyy-MM-dd').format(_dateReported!) : DateFormat('yyyy-MM-dd').format(DateTime.now()),
-        'delay_reason': _val(_reasonForDelayController),
-        'program': _val(_programController),
-        'location': _val(_locationController),
-        'description': _val(_descriptionController),
+        'delay_reason': val(_reasonForDelayController),
+        'program': val(_programController),
+        'location': val(_locationController),
+        'description': val(_descriptionController),
         'injured_body_parts': bodyPartsMap,
         'medical_attention_required': _medicalAttentionRequired,
         'rtw_package_taken': _returnToWorkPackageTaken,
         'time_left_work': _timeLeftWork != null ? '${_timeLeftWork!.hour.toString().padLeft(2, '0')}:${_timeLeftWork!.minute.toString().padLeft(2, '0')}:00' : null,
-        'client_involved': _val(_clientInvolvedController),
-        'witness_name': _val(_witnessNameController),
-        'witness_phone': _val(_witnessPhoneController),
-        'hcp_name': _val(_hcpNameController),
-        'hcp_address': _val(_hcpAddressController),
-        'hcp_phone': _val(_hcpPhoneController),
+        'client_involved': val(_clientInvolvedController),
+        'witness_name': val(_witnessNameController),
+        'witness_phone': val(_witnessPhoneController),
+        'hcp_name': val(_hcpNameController),
+        'hcp_address': val(_hcpAddressController),
+        'hcp_phone': val(_hcpPhoneController),
         'faf_form_brought': _broughtFafForm,
         'signature_url': _uploadedSignatureUrl,
         'employee_signature': _uploadedSignatureUrl != null ? {'url': _uploadedSignatureUrl} : null,
         'reporter_name': reporterName,
-        'emp_name': _val(_employeeNameController),
-        'emp_phone': _val(_employeePhoneController),
-        'emp_email': _val(_employeeEmailController),
-        'emp_address': _val(_employeeAddressController),
-        'reported_to_supervisor_name': _val(_supervisorReportedToController),
+        'emp_name': val(_employeeNameController),
+        'emp_phone': val(_employeePhoneController),
+        'emp_email': val(_employeeEmailController),
+        'emp_address': val(_employeeAddressController),
+        'reported_to_supervisor_name': val(_supervisorReportedToController),
         'status': 'submitted',
         'created_at': DateTime.now().toIso8601String(),
       };
@@ -305,14 +305,14 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFFFECB3)),
             ),
-            child: Column(
+            child: const Column(
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.info_outline_rounded, color: Color(0xFF856404), size: 20),
-                    const SizedBox(width: 12),
+                    Icon(Icons.info_outline_rounded, color: Color(0xFF856404), size: 20),
+                    SizedBox(width: 12),
                     Expanded(
-                      child: const Text(
+                      child: Text(
                         'IMMEDIATELY contact and speak to your supervisor/designate.',
                         style: TextStyle(
                             fontWeight: FontWeight.bold, color: Color(0xFF856404), fontSize: 13),
@@ -320,8 +320,8 @@ class _EmployeeInjuryFormState extends State<EmployeeInjuryForm> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                const Text('Use Emergency Notification System if necessary.',
+                SizedBox(height: 4),
+                Text('Use Emergency Notification System if necessary.',
                     style: TextStyle(fontSize: 12, color: Color(0xFF856404))),
               ],
             ),

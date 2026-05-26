@@ -78,7 +78,7 @@ class _UnifiedReportsFormState extends State<UnifiedReportsForm> {
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
-                      value: _selectedReportType,
+                      initialValue: _selectedReportType,
                       decoration: InputDecoration(
                         prefixIcon: const Icon(Icons.assignment_turned_in_rounded,
                             color: Color(0xFF1A73E8)),
@@ -142,8 +142,8 @@ class _UnifiedReportsFormState extends State<UnifiedReportsForm> {
                         children: [
                           Container(
                             padding: const EdgeInsets.all(20),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFE8F0EE),
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFE8F0EE),
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(

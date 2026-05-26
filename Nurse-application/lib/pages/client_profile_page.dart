@@ -296,8 +296,9 @@ care_plans!care_plans_client_id_fkey(
   Color _riskColor(String? risk) {
     if (risk == null) return Colors.grey;
     final r = risk.toLowerCase();
-    if (r.contains('high') || r.contains('critical'))
+    if (r.contains('high') || r.contains('critical')) {
       return Colors.red.shade600;
+    }
     if (r.contains('med')) return Colors.orange.shade600;
     if (r.contains('low')) return Colors.green.shade600;
     return Colors.grey.shade600;
@@ -763,8 +764,11 @@ care_plans!care_plans_client_id_fkey(
       final hours = offset.inHours.abs().toString().padLeft(2, '0');
       final mins = (offset.inMinutes.abs() % 60).toString().padLeft(2, '0');
       final sign = offset.isNegative ? '-' : '+';
+// Format using local Toronto fields directly, not toIso8601String()
       final isoStr =
-          "${nowToronto.toIso8601String().substring(0, 19)}$sign$hours:$mins";
+          '${nowToronto.year}-${nowToronto.month.toString().padLeft(2, '0')}-${nowToronto.day.toString().padLeft(2, '0')}'
+          'T${nowToronto.hour.toString().padLeft(2, '0')}:${nowToronto.minute.toString().padLeft(2, '0')}:${nowToronto.second.toString().padLeft(2, '0')}'
+          '$sign$hours:$mins';
 
       // 2. Session-based author (falls back to the widget-supplied employee
       //    name only if the session has no full name set).
@@ -773,9 +777,10 @@ care_plans!care_plans_client_id_fkey(
         widget.employee.firstName,
         widget.employee.lastName,
       ].where((e) => e.isNotEmpty).join(' ');
-      final authorDisplayName = (sessionName.isNotEmpty && sessionName != 'Nurse')
-          ? sessionName
-          : (widgetName.isNotEmpty ? widgetName : 'FLW Worker');
+      final authorDisplayName =
+          (sessionName.isNotEmpty && sessionName != 'Nurse')
+              ? sessionName
+              : (widgetName.isNotEmpty ? widgetName : 'FLW Worker');
 
       final newNote = {
         'id': nowToronto.millisecondsSinceEpoch,
@@ -792,8 +797,7 @@ care_plans!care_plans_client_id_fkey(
 
       await supabase
           .from('client_final')
-          .update({'progress_notes': updatedNotes})
-          .eq('id', widget.clientId);
+          .update({'progress_notes': updatedNotes}).eq('id', widget.clientId);
 
       setState(() {
         _progressNotes = updatedNotes;
@@ -802,8 +806,7 @@ care_plans!care_plans_client_id_fkey(
 
       AppToast.show(context, 'Note added', type: ToastType.success);
     } catch (e) {
-      AppToast.show(context, 'Failed to add note',
-          type: ToastType.error);
+      AppToast.show(context, 'Failed to add note', type: ToastType.error);
     } finally {
       setState(() => _isSavingNote = false);
     }
@@ -862,9 +865,11 @@ care_plans!care_plans_client_id_fkey(
               note['date']?.toString() ?? note['timestamp']?.toString() ?? '';
           String dateDisplay = dateRaw;
           try {
+            final toronto = tz.getLocation('America/Toronto');
             final parsed = DateTime.parse(dateRaw);
+            final torontoTime = tz.TZDateTime.from(parsed, toronto);
             dateDisplay =
-                '${parsed.year}-${parsed.month.toString().padLeft(2, '0')}-${parsed.day.toString().padLeft(2, '0')}  ${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+                '${torontoTime.year}-${torontoTime.month.toString().padLeft(2, '0')}-${torontoTime.day.toString().padLeft(2, '0')}  ${torontoTime.hour.toString().padLeft(2, '0')}:${torontoTime.minute.toString().padLeft(2, '0')}';
           } catch (_) {}
 
           return Container(
@@ -895,8 +900,8 @@ care_plans!care_plans_client_id_fkey(
                             color: Color(0xFF1A1A2E))),
                     const Spacer(),
                     Text(dateDisplay,
-                        style:
-                            TextStyle(color: Colors.grey.shade400, fontSize: 11)),
+                        style: TextStyle(
+                            color: Colors.grey.shade400, fontSize: 11)),
                   ],
                 ),
                 if (text.isNotEmpty) ...[
@@ -910,7 +915,7 @@ care_plans!care_plans_client_id_fkey(
               ],
             ),
           );
-        }).toList(),
+        }),
       ],
     );
   }

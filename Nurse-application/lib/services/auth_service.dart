@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/config.dart';
 import 'session.dart';
-import 'api_client.dart';
 
 class LoginResult {
   final bool success;
