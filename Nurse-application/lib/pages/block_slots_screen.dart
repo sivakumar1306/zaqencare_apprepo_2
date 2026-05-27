@@ -43,6 +43,11 @@ class _BlockSlotsScreenState extends State<BlockSlotsScreen> {
     try {
       final shifts = await _service.getChildShifts(widget.blockShift.shiftId);
 
+      // Filter out cancelled/deleted child shifts
+      const hiddenStatuses = {'deleted', 'cancelled', 'canceled'};
+      shifts.removeWhere(
+          (s) => hiddenStatuses.contains(s.shiftStatus?.toLowerCase().trim()));
+
       // Sort shifts chronologically by start time
       shifts.sort((a, b) {
         final timeA = a.shiftStartTime ?? '';

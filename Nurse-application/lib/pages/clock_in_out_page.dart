@@ -131,6 +131,10 @@ client:client_final!fk_shift_client(
           active.add(s);
         }
       }
+      active.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
+          .compareTo(_parseTimeMinutes(b.shiftStartTime)));
+      completed.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
+          .compareTo(_parseTimeMinutes(b.shiftStartTime)));
 
       setState(() {
         _payrollBlocks = active;

@@ -26,7 +26,6 @@ class _ShiftPageState extends State<ShiftPage> {
   int? _activeShiftId;
 
   String _selectedDateFilter = 'Next Scheduled';
-  final Set<String> _selectedStatuses = {};
 
   @override
   void initState() {
@@ -35,8 +34,6 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   // ─── Canada/Eastern "today" ───────────────────────────────────────────────
-  // Shifts are scheduled in Canada time. Always compute "today" in Toronto
-  // regardless of where the device physically is (e.g. tester in Chennai).
   static DateTime _todayCanada() {
     final toronto = tz.getLocation('America/Toronto');
     final now = tz.TZDateTime.now(toronto);
@@ -186,8 +183,6 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   // ─── Safe date parser ─────────────────────────────────────────────────────
-  // Parses shift.date (TEXT "YYYY-MM-DD") into a plain DateTime (no timezone).
-  // The date value is already in Canada time as stored by the web platform.
   static DateTime? _parseDateLocal(String? dateStr) {
     if (dateStr == null || dateStr.isEmpty) return null;
     final datePart = dateStr.length >= 10 ? dateStr.substring(0, 10) : dateStr;
@@ -251,14 +246,11 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   void _applyFilters() {
-    // ── Always use Canada/Eastern date — shifts are scheduled in Canada time.
-    // Using device local time (e.g. IST) causes "12th showing as 11th" bugs.
     final todayLocal = _todayCanada();
 
     debugPrint(
         '════════════════════════════════════════════════════════════════');
-    debugPrint(
-        '🔍 APPLY FILTERS: date=$_selectedDateFilter | statuses=$_selectedStatuses');
+    debugPrint('🔍 APPLY FILTERS: date=$_selectedDateFilter');
     debugPrint('📅 Today Canada: $todayLocal | allShifts=${_allShifts.length}');
 
     List<Shift> filtered;
@@ -275,9 +267,6 @@ class _ShiftPageState extends State<ShiftPage> {
       final remaining = _allShifts.where((shift) {
         if (shift.shiftId == _activeShiftId) return false;
 
-        // CRITICAL: Only show block parent cards. Hide:
-        // - Children (shift.isBlockChild = shift.parentBlockId != null)
-        // - Standalones (shift.isStandalone)
         if (shift.isBlockChild) return false;
         if (shift.isStandalone) return false;
 
@@ -289,11 +278,9 @@ class _ShiftPageState extends State<ShiftPage> {
         final matchesDate = shiftDate.isAtSameMomentAs(todayLocal) ||
             shiftDate.isAfter(todayLocal);
 
-        final matchesStatus = _selectedStatuses.isEmpty
-            ? (status == 'scheduled' ||
-                status == 'assigned' ||
-                status == 'accepted')
-            : _selectedStatuses.contains(status);
+        final matchesStatus = status == 'scheduled' ||
+            status == 'assigned' ||
+            status == 'accepted';
 
         return matchesDate && matchesStatus;
       }).toList()
@@ -305,9 +292,6 @@ class _ShiftPageState extends State<ShiftPage> {
       ];
     } else {
       filtered = _allShifts.where((shift) {
-        // CRITICAL: Only show block parent cards. Hide:
-        // - Children (shift.isBlockChild = shift.parentBlockId != null)
-        // - Standalones (shift.isStandalone)
         if (shift.isBlockChild) return false;
         if (shift.isStandalone) return false;
 
@@ -319,12 +303,6 @@ class _ShiftPageState extends State<ShiftPage> {
         bool matchesDate = false;
         if (_selectedDateFilter == 'Today') {
           matchesDate = shiftDate.isAtSameMomentAs(todayLocal);
-        } else if (_selectedDateFilter == 'Next Scheduled') {
-          matchesDate = (shiftDate.isAtSameMomentAs(todayLocal) ||
-                  shiftDate.isAfter(todayLocal)) &&
-              (status == 'scheduled' ||
-                  status == 'assigned' ||
-                  status == 'accepted');
         } else if (_selectedDateFilter == 'This Week') {
           final startOfWeek =
               todayLocal.subtract(Duration(days: todayLocal.weekday - 1));
@@ -337,9 +315,7 @@ class _ShiftPageState extends State<ShiftPage> {
           matchesDate = true;
         }
 
-        final matchesStatus = _selectedStatuses.isEmpty
-            ? (status != 'deleted')
-            : _selectedStatuses.contains(status);
+        final matchesStatus = status != 'deleted';
 
         return matchesDate && matchesStatus;
       }).toList();
@@ -369,24 +345,8 @@ class _ShiftPageState extends State<ShiftPage> {
     _applyFilters();
   }
 
-  void _onStatusFilterToggled(String status) {
-    final normalized = _normalizeStatus(status);
-    if (normalized.isEmpty) return;
-
-    setState(() {
-      if (_selectedStatuses.contains(normalized)) {
-        _selectedStatuses.remove(normalized);
-      } else {
-        _selectedStatuses.add(normalized);
-      }
-    });
-    _applyFilters();
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
       backgroundColor: const Color(0xFFE8F0EE),
       appBar: AppBar(
@@ -439,39 +399,6 @@ class _ShiftPageState extends State<ShiftPage> {
                           _buildDateFilterChip('Completed'),
                           const SizedBox(width: 10),
                           _buildDateFilterChip('All'),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  // STATUS FILTERS
-                  Container(
-                    width: double.infinity,
-                    color: Colors.white,
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _buildStatusChip(
-                              'scheduled', 'Scheduled', Colors.orange),
-                          const SizedBox(width: 8),
-                          _buildStatusChip(
-                              'offered', 'Offered', Colors.blueGrey),
-                          const SizedBox(width: 8),
-                          _buildStatusChip('accepted', 'Accepted', Colors.teal),
-                          const SizedBox(width: 8),
-                          _buildStatusChip(
-                              'assigned', 'Assigned', Colors.indigo),
-                          const SizedBox(width: 8),
-                          _buildStatusChip(
-                              'clocked_in', 'Clocked in', Colors.blue),
-                          const SizedBox(width: 8),
-                          _buildStatusChip(
-                              'clocked_out', 'Clocked out', Colors.green),
-                          const SizedBox(width: 8),
-                          _buildStatusChip(
-                              'cancelled', 'Cancelled', Colors.red),
                         ],
                       ),
                     ),
@@ -542,35 +469,6 @@ class _ShiftPageState extends State<ShiftPage> {
     );
   }
 
-  Widget _buildStatusChip(String status, String label, Color color) {
-    final normalized = status.toLowerCase().replaceAll(' ', '_');
-    final isSelected = _selectedStatuses.contains(normalized);
-
-    return GestureDetector(
-      onTap: () => _onStatusFilterToggled(status),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? color : color.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected ? color : color.withOpacity(0.2),
-            width: 1.2,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? Colors.white : color,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-            fontSize: 12,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildShiftCard(Shift shift) {
     if (shift.isBlock) {
       return _buildBlockParentCard(shift);
@@ -603,7 +501,6 @@ class _ShiftPageState extends State<ShiftPage> {
   }
 
   Widget _buildBlockParentCard(Shift shift) {
-    // Count how many child shifts belong to this block
     final childCount =
         _allShifts.where((s) => s.parentBlockId == shift.shiftId).length;
 
