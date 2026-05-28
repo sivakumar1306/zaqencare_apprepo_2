@@ -1339,39 +1339,49 @@ care_plans!care_plans_client_id_fkey(
 
   Future<void> _loadTasks() async {
     final shift = _taskShift;
-    if (shift == null || _loadingTasks) return;
+    if (shift == null) return;
 
     if (shift.isBlock && !shift.isBlockChild) {
       if (mounted) setState(() => _tasks = []);
       return;
     }
 
-    if (mounted) setState(() => _loadingTasks = true);
+    if (_loadingTasks) return;
 
+    // Clear stale tasks before loading fresh ones
+    if (mounted) setState(() => _tasks = []);
+
+    if (mounted) setState(() => _loadingTasks = true);
     try {
       List<Task> initialTasks = [];
 
       if (shift.taskId != null && shift.taskId!.contains(',')) {
         initialTasks =
             Task.fromCommaSeparated(shift.taskId, shiftId: shift.shiftId);
+        // AFTER
       } else if (_activeClient?.carePlans != null &&
-          _activeClient!.carePlans!.isNotEmpty) {
-        for (var plan in _activeClient!.carePlans!) {
+          _activeClient!.carePlans!.isNotEmpty &&
+          _activeClient!.carePlans!.any((p) => p.tasks.isNotEmpty)) {
+        final activePlans = _activeClient!.carePlans!
+            .where((p) => p.status?.toLowerCase() == 'active')
+            .toList();
+        final plansToUse = activePlans.isNotEmpty
+            ? activePlans
+            : [_activeClient!.carePlans!.first];
+        for (var plan in plansToUse) {
           for (var t in plan.tasks) {
+            // AFTER
             initialTasks.add(Task(
               taskId: t.taskId,
               shiftId: shift.shiftId,
               details: t.taskName,
+              category: t.category,
+              instructions: t.instructions,
               status: false,
               isFromClient: true,
             ));
           }
         }
-      } else if (_activeClient?.tasks != null) {
-        initialTasks = Task.fromClientTasksJson(
-          _activeClient!.tasks,
-          shiftId: shift.shiftId,
-        );
       } else if (shift.clientId != null) {
         try {
           final clientResponse = await supabase.from(Tables.client).select('''
@@ -1384,14 +1394,23 @@ care_plans!care_plans_client_id_fkey(
 
           if (clientResponse != null) {
             final tempClient = Client.fromJson(clientResponse);
+            // AFTER
             if (tempClient.carePlans != null &&
                 tempClient.carePlans!.isNotEmpty) {
-              for (var plan in tempClient.carePlans!) {
+              final activePlans = tempClient.carePlans!
+                  .where((p) => p.status?.toLowerCase() == 'active')
+                  .toList();
+              final plansToUse = activePlans.isNotEmpty
+                  ? activePlans
+                  : [tempClient.carePlans!.first];
+              for (var plan in plansToUse) {
                 for (var t in plan.tasks) {
                   initialTasks.add(Task(
                     taskId: t.taskId,
                     shiftId: shift.shiftId,
                     details: t.taskName,
+                    category: t.category,
+                    instructions: t.instructions,
                     status: false,
                     isFromClient: true,
                   ));
@@ -1421,7 +1440,11 @@ care_plans!care_plans_client_id_fkey(
           try {
             final match =
                 liveTasks.firstWhere((lt) => lt.details == template.details);
-            finalTasks.add(match);
+            // Preserve category and instructions from care plan template
+            finalTasks.add(match.copyWith(
+              category: template.category,
+              instructions: template.instructions,
+            ));
           } catch (_) {
             finalTasks.add(template);
           }
@@ -3404,28 +3427,67 @@ care_plans!care_plans_client_id_fkey(
                                                                 .circular(6),
                                                       ),
                                                     ),
+                                                    // AFTER
                                                     Expanded(
-                                                      child: Text(
-                                                        task.details ??
-                                                            'Task ${index + 1}',
-                                                        style: TextStyle(
-                                                          decoration: task
-                                                                      .status ||
-                                                                  isSkipped
-                                                              ? TextDecoration
-                                                                  .lineThrough
-                                                              : null,
-                                                          fontSize: 14,
-                                                          fontWeight:
-                                                              FontWeight.w500,
-                                                          color: isSkipped
-                                                              ? const Color(
-                                                                  0xFFE65100)
-                                                              : (task.status
-                                                                  ? Colors.grey
-                                                                  : const Color(
-                                                                      0xFF1A1A2E)),
-                                                        ),
+                                                      child: Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .start,
+                                                        children: [
+                                                          Text(
+                                                            task.details ??
+                                                                'Task ${index + 1}',
+                                                            style: TextStyle(
+                                                              decoration: task
+                                                                          .status ||
+                                                                      isSkipped
+                                                                  ? TextDecoration
+                                                                      .lineThrough
+                                                                  : null,
+                                                              fontSize: 14,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w500,
+                                                              color: isSkipped
+                                                                  ? const Color(
+                                                                      0xFFE65100)
+                                                                  : (task.status
+                                                                      ? Colors
+                                                                          .grey
+                                                                      : const Color(
+                                                                          0xFF1A1A2E)),
+                                                            ),
+                                                          ),
+                                                          if (task.category !=
+                                                                  null &&
+                                                              task.category!
+                                                                  .isNotEmpty)
+                                                            Text(
+                                                              task.category!,
+                                                              style: TextStyle(
+                                                                fontSize: 11,
+                                                                color: Colors
+                                                                    .grey
+                                                                    .shade500,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w500,
+                                                              ),
+                                                            ),
+                                                          if (task.instructions !=
+                                                                  null &&
+                                                              task.instructions!
+                                                                  .isNotEmpty)
+                                                            Text(
+                                                              task.instructions!,
+                                                              style: TextStyle(
+                                                                fontSize: 12,
+                                                                color: Colors
+                                                                    .grey
+                                                                    .shade600,
+                                                              ),
+                                                            ),
+                                                        ],
                                                       ),
                                                     ),
                                                     if (!isSkipped)
@@ -3705,6 +3767,46 @@ care_plans!care_plans_client_id_fkey(
                   'Address',
                   client.fullAddress,
                 ),
+                if (shift.notes != null &&
+                    shift.notes!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 18),
+
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: Colors.amber.shade200,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.notes_rounded,
+                          color: Colors.amber.shade800,
+                          size: 20,
+                        ),
+
+                        const SizedBox(width: 10),
+
+                        Expanded(
+                          child: Text(
+                            shift.notes!,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.amber.shade900,
+                              fontStyle: FontStyle.italic,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (_routeDistance != null || _routeDuration != null) ...[
                   const SizedBox(height: 16),
                   Row(

@@ -183,8 +183,6 @@ class IndividualShiftCard extends StatelessWidget {
                           Expanded(
                             child: Text(
                               shift.notes!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 13,
                                 color: Colors.amber.shade900,

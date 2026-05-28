@@ -25,7 +25,7 @@ class _ShiftPageState extends State<ShiftPage> {
   bool _isLoading = true;
   int? _activeShiftId;
 
-  String _selectedDateFilter = 'Next Scheduled';
+  String _selectedDateFilter = 'Today';
 
   @override
   void initState() {
@@ -85,7 +85,8 @@ class _ShiftPageState extends State<ShiftPage> {
           .eq('emp_id', empId)
           .not('date', 'is', null)
           .order('date')
-          .order('shift_start_time');
+          .order('shift_start_time')
+          .range(0, 5000);
 
       debugPrint('📥 Raw fetched rows = ${response.length}');
 
@@ -257,6 +258,7 @@ class _ShiftPageState extends State<ShiftPage> {
 
     if (_selectedDateFilter == 'Next Scheduled') {
       Shift? activeShift;
+
       if (_activeShiftId != null) {
         try {
           activeShift =
@@ -273,10 +275,39 @@ class _ShiftPageState extends State<ShiftPage> {
         final shiftDate = _parseDateLocal(shift.date);
         if (shiftDate == null) return false;
 
+        final startTime = shift.shiftStartTime;
+        final endTime = shift.shiftEndTime;
+
+        DateTime start;
+        DateTime end;
+
+        try {
+          start = DateTime.parse(startTime!);
+        } catch (_) {
+          start = shiftDate;
+        }
+
+        try {
+          end = DateTime.parse(endTime!);
+        } catch (_) {
+          end = shiftDate;
+        }
+
+        if (end.isBefore(start)) {
+          end = end.add(const Duration(days: 1));
+        }
+
         final status = _normalizeStatus(shift.shiftStatus);
 
-        final matchesDate = shiftDate.isAtSameMomentAs(todayLocal) ||
-            shiftDate.isAfter(todayLocal);
+        final todayStart = DateTime(
+          todayLocal.year,
+          todayLocal.month,
+          todayLocal.day,
+        );
+
+        final todayEnd = todayStart.add(const Duration(days: 1));
+
+        final matchesDate = end.isAfter(todayStart);
 
         final matchesStatus = status == 'scheduled' ||
             status == 'assigned' ||
@@ -298,17 +329,50 @@ class _ShiftPageState extends State<ShiftPage> {
         final shiftDate = _parseDateLocal(shift.date);
         if (shiftDate == null) return false;
 
+        final startTime = shift.shiftStartTime;
+        final endTime = shift.shiftEndTime;
+
+        DateTime start;
+        DateTime end;
+
+        try {
+          start = DateTime.parse(startTime!);
+        } catch (_) {
+          start = shiftDate;
+        }
+
+        try {
+          end = DateTime.parse(endTime!);
+        } catch (_) {
+          end = shiftDate;
+        }
+
+        if (end.isBefore(start)) {
+          end = end.add(const Duration(days: 1));
+        }
+
         final status = _normalizeStatus(shift.shiftStatus);
 
         bool matchesDate = false;
+
         if (_selectedDateFilter == 'Today') {
-          matchesDate = shiftDate.isAtSameMomentAs(todayLocal);
+          final todayStart = DateTime(
+            todayLocal.year,
+            todayLocal.month,
+            todayLocal.day,
+          );
+
+          final todayEnd = todayStart.add(const Duration(days: 1));
+
+          matchesDate = start.isBefore(todayEnd) && end.isAfter(todayStart);
         } else if (_selectedDateFilter == 'This Week') {
-          final startOfWeek =
-              todayLocal.subtract(Duration(days: todayLocal.weekday - 1));
-          final endOfWeek = startOfWeek.add(const Duration(days: 6));
-          matchesDate =
-              !shiftDate.isBefore(startOfWeek) && !shiftDate.isAfter(endOfWeek);
+          final startOfWeek = todayLocal.subtract(
+            Duration(days: todayLocal.weekday - 1),
+          );
+
+          final endOfWeek = startOfWeek.add(const Duration(days: 7));
+
+          matchesDate = start.isBefore(endOfWeek) && end.isAfter(startOfWeek);
         } else if (_selectedDateFilter == 'Completed') {
           matchesDate = (status == 'clocked_out' || status == 'cancelled');
         } else {
@@ -316,6 +380,24 @@ class _ShiftPageState extends State<ShiftPage> {
         }
 
         final matchesStatus = status != 'deleted';
+
+        if (shift.shiftId == 37667) {
+          debugPrint('''
+TARGET SHIFT
+
+date=${shift.date}
+startRaw=${shift.shiftStartTime}
+endRaw=${shift.shiftEndTime}
+
+start=$start
+end=$end
+
+todayLocal=$todayLocal
+
+matchesDate=$matchesDate
+matchesStatus=$matchesStatus
+''');
+        }
 
         return matchesDate && matchesStatus;
       }).toList();
@@ -390,13 +472,9 @@ class _ShiftPageState extends State<ShiftPage> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          _buildDateFilterChip('Next Scheduled'),
-                          const SizedBox(width: 10),
                           _buildDateFilterChip('Today'),
                           const SizedBox(width: 10),
                           _buildDateFilterChip('This Week'),
-                          const SizedBox(width: 10),
-                          _buildDateFilterChip('Completed'),
                           const SizedBox(width: 10),
                           _buildDateFilterChip('All'),
                         ],
@@ -598,11 +676,13 @@ class _ShiftPageState extends State<ShiftPage> {
                   const SizedBox(height: 24),
                   Row(
                     children: [
-                      Flexible(
+                      Expanded(
+                          flex: 2,
                           child: _buildMiniInfo(Icons.calendar_today_rounded,
                               shift.clockFormattedDate, 'Date')),
                       const SizedBox(width: 16),
-                      Flexible(
+                      Expanded(
+                          flex: 3,
                           child: _buildMiniInfo(Icons.access_time_rounded,
                               shift.formattedTimeRange, 'Time')),
                     ],
@@ -664,12 +744,11 @@ class _ShiftPageState extends State<ShiftPage> {
           ],
         ),
         const SizedBox(height: 4),
+        // AFTER
         Padding(
           padding: const EdgeInsets.only(left: 20),
           child: Text(
             text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 14,

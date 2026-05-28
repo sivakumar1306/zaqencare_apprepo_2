@@ -170,19 +170,19 @@ class Shift {
   /// Example:
   /// shift_mode='individual', client_id=73, parent_block_id=24744
   bool get isBlockChild =>
-      (shiftMode ?? '').toLowerCase().trim() == 'individual' &&
       parentBlockId != null;
 
   /// Individual shift
   /// Example:
   /// shift_mode='individual', client_id=55, parent_block_id=null
   bool get isStandalone =>
-      (shiftMode ?? '').toLowerCase().trim() == 'individual' &&
+      shiftMode == 'individual' &&
       parentBlockId == null;
 
   /// Backward compatibility
   /// Existing code that uses `isBlock` will continue working
-  bool get isBlock => isBlockParent;
+  bool get isBlock =>
+      shiftMode == 'block';
 
   /// True if currently clocked in
   bool get isActive => clockIn != null && clockOut == null;

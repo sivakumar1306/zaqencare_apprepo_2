@@ -191,7 +191,6 @@ class Client {
       requiresOxygen: json['requires_oxygen'] as bool?,
       covidVaccinationStatus: json['covid_vaccination_status']?.toString(),
       serviceType: () {
-        // service_type from the DB, or fallback to individual_service / groups
         final st = json['service_type'] ??
             json['individual_service'] ??
             json['groups'] ??
@@ -237,8 +236,12 @@ class Client {
       emergencyContacts: json['emergency_contacts'],
       progressNotes: json['progress_notes'],
       administrativeNotes: json['administrative_notes'],
-      latitude: json['latitude'] != null ? (json['latitude'] as num).toDouble() : null,
-      longitude: json['longitude'] != null ? (json['longitude'] as num).toDouble() : null,
+      latitude: json['latitude'] != null
+          ? (json['latitude'] as num).toDouble()
+          : null,
+      longitude: json['longitude'] != null
+          ? (json['longitude'] as num).toDouble()
+          : null,
       carePlans: (json['care_plans'] as List? ?? [])
           .map((e) => CarePlan.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -316,13 +319,20 @@ class Client {
       'administrative_notes': administrativeNotes,
       'latitude': latitude,
       'longitude': longitude,
-      'care_plans': carePlans?.map((e) => {
-        'care_plan_id': e.carePlanId,
-        'care_plan_tasks': e.tasks.map((t) => {
-          'task_id': t.taskId,
-          'task_name': t.taskName,
-        }).toList(),
-      }).toList(),
+      'care_plans': carePlans
+          ?.map((e) => {
+                'care_plan_id': e.carePlanId,
+                'status': e.status,
+                'care_plan_tasks': e.tasks
+                    .map((t) => {
+                          'task_id': t.taskId,
+                          'task_name': t.taskName,
+                          'is_active': t.isActive,
+                          'sort_order': t.sortOrder,
+                        })
+                    .toList(),
+              })
+          .toList(),
     };
   }
 
@@ -341,20 +351,36 @@ class Client {
 
 class CarePlan {
   final int carePlanId;
+  final String? status;
   final List<CarePlanTask> tasks;
 
   CarePlan.fromJson(Map<String, dynamic> json)
       : carePlanId = (json['care_plan_id'] ?? json['id'] ?? 0) as int,
-        tasks = (json['care_plan_tasks'] as List? ?? json['tasks'] as List? ?? [])
+        status = json['status']?.toString(),
+        tasks = (json['care_plan_tasks'] as List? ??
+                json['tasks'] as List? ??
+                [])
+            .where((e) =>
+                e is Map && (e['is_active'] == true || e['is_active'] == null))
             .map((e) => CarePlanTask.fromJson(e as Map<String, dynamic>))
-            .toList();
+            .toList()
+          ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
 }
 
+// AFTER
 class CarePlanTask {
   final int taskId;
   final String taskName;
+  final String? category;
+  final String? instructions;
+  final bool isActive;
+  final int sortOrder;
 
   CarePlanTask.fromJson(Map<String, dynamic> json)
       : taskId = (json['task_id'] ?? json['id'] ?? 0) as int,
-        taskName = json['task_name'] ?? json['name'] ?? json['details'] ?? '';
+        taskName = json['task_name'] ?? json['name'] ?? json['details'] ?? '',
+        category = json['category']?.toString(),
+        instructions = json['instructions']?.toString(),
+        isActive = json['is_active'] as bool? ?? true,
+        sortOrder = (json['sort_order'] as num?)?.toInt() ?? 0;
 }

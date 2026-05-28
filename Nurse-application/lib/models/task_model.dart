@@ -5,9 +5,11 @@ class Task {
   final bool status;
   final String? comment;
   final String? taskCode;
-  final bool isFromClient; // true if from client_final.tasks JSONB
-  final bool isFromShiftTaskId; // true if from shift.task_id comma-separated
-  final String? shiftTaskLogStatus; // pending, done, skipped
+  final String? category;
+  final String? instructions;
+  final bool isFromClient;
+  final bool isFromShiftTaskId;
+  final String? shiftTaskLogStatus;
   final String? skipReason;
 
   Task({
@@ -17,6 +19,8 @@ class Task {
     required this.status,
     this.comment,
     this.taskCode,
+    this.category,
+    this.instructions,
     this.isFromClient = false,
     this.isFromShiftTaskId = false,
     this.shiftTaskLogStatus,
@@ -35,15 +39,14 @@ class Task {
       status: json['status'] as bool? ?? false,
       comment: json['comment'] as String?,
       taskCode: json['task_code'] as String?,
+      category: json['category'] as String?,
+      instructions: json['instructions'] as String?,
       isFromClient: false,
       isFromShiftTaskId: false,
     );
   }
 
   /// Parse from the shift's `task_id` column which is a comma-separated string.
-  ///
-  /// Example: "task1,task2,task3,task4,task5"
-  /// Each item becomes a separate Task with its own checkbox.
   static List<Task> fromCommaSeparated(String? taskIdString,
       {int shiftId = 0}) {
     if (taskIdString == null || taskIdString.trim().isEmpty) return [];
@@ -56,7 +59,7 @@ class Task {
 
     return List.generate(items.length, (i) {
       return Task(
-        taskId: i + 1, // Synthetic ID (1-based index)
+        taskId: i + 1,
         shiftId: shiftId,
         details: items[i],
         status: false,
@@ -66,12 +69,6 @@ class Task {
   }
 
   /// Parse from the `client_final.tasks` JSONB array.
-  ///
-  /// The JSONB can be in several formats:
-  ///   - List of strings:       ["Task A", "Task B"]
-  ///   - List of objects:       [{"name": "Task A", "status": false}, ...]
-  ///   - Object with keys:      {"task1": "Task A", "task2": "Task B"}
-  ///   - List of objects (alt): [{"details": "Task A", "completed": false}, ...]
   static List<Task> fromClientTasksJson(dynamic tasksJson, {int shiftId = 0}) {
     if (tasksJson == null) return [];
 
@@ -81,7 +78,6 @@ class Task {
       for (int i = 0; i < tasksJson.length; i++) {
         final item = tasksJson[i];
         if (item is String) {
-          // Simple string list: ["Task A", "Task B"]
           result.add(Task(
             taskId: i + 1,
             shiftId: shiftId,
@@ -90,7 +86,6 @@ class Task {
             isFromClient: true,
           ));
         } else if (item is Map) {
-          // Object list: [{"name": "Task A", "status": false}, ...]
           final details = (item['name'] ??
                   item['details'] ??
                   item['description'] ??
@@ -113,7 +108,6 @@ class Task {
         }
       }
     } else if (tasksJson is Map) {
-      // Object with keys: {"task1": "Task A", "task2": "Task B"}
       int index = 0;
       tasksJson.forEach((key, value) {
         if (value is String) {
@@ -155,6 +149,8 @@ class Task {
       'status': status,
       'comment': comment,
       'task_code': taskCode,
+      'category': category,
+      'instructions': instructions,
     };
   }
 
@@ -165,6 +161,8 @@ class Task {
     bool? status,
     String? comment,
     String? taskCode,
+    String? category,
+    String? instructions,
     bool? isFromClient,
     bool? isFromShiftTaskId,
     String? shiftTaskLogStatus,
@@ -177,6 +175,8 @@ class Task {
       status: status ?? this.status,
       comment: comment ?? this.comment,
       taskCode: taskCode ?? this.taskCode,
+      category: category ?? this.category,
+      instructions: instructions ?? this.instructions,
       isFromClient: isFromClient ?? this.isFromClient,
       isFromShiftTaskId: isFromShiftTaskId ?? this.isFromShiftTaskId,
       shiftTaskLogStatus: shiftTaskLogStatus ?? this.shiftTaskLogStatus,
