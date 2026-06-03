@@ -3,7 +3,7 @@ description: ZaqenCare - Hospital nurse tracking application with GPS and schedu
 
 publish_to: 'none'
 
-version: 2.0.0+50
+version: 2.0.0+55
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

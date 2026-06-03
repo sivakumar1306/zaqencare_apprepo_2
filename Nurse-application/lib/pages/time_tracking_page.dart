@@ -66,6 +66,7 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   String? _currentAddress;
   StreamSubscription<Position>? _positionSubscription;
   Timer? _gpsFallbackTimer;
+  Timer? _geofenceTimer;
   bool _gotFirstFix = false;
 
   // New Multi-Shift state model
@@ -84,6 +85,11 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
 
   // Reentrancy guard for load operations
   bool _loadInFlight = false;
+
+  // UI: collapsible section state (default minimized)
+  bool _clientDetailsExpanded = false;
+  bool _shiftTasksExpanded = false;
+  bool _progressNoteExpanded = false;
 
   /// Pure state reset (no setState) — caller is responsible for setState.
   void _resetSessionStateData() {
@@ -183,13 +189,11 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   StreamSubscription? _shiftRealtimeSubscription;
 
   // Guard flags: prevent concurrent clock transitions
+  // (Auto clock-in has been removed; only manual + auto-clock-out remain.)
   bool _isManualClockingIn = false;
   bool _isManualClockingOut = false;
-  bool _isAutoClockingIn = false;
   bool _isAutoClockingOut = false;
   bool _sessionRestoreInFlight = false;
-
-  bool _wasAutoClockIn = false;
 
   // Route state
   String? _routeDistance;
@@ -207,6 +211,7 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   bool _sentGeofenceAlert = false;
   int _outsideGeofenceSeconds = 0;
 
+  static const double _clockInMaxDistanceM = 200.0;
   static const double _geofenceRadius = 50.0;
 
   @override
@@ -226,6 +231,49 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   DateTime _parseUtc(dynamic raw) {
     if (raw == null) return DateTime.now().toUtc();
     return DateTime.parse(raw.toString()).toUtc();
+  }
+
+  /// Compute the distance in km from the employee's current GPS position to the
+  /// given shift's client. Uses Google Routes API for the route distance
+  /// (primary value). Falls back to straight-line distance if the Routes call
+  /// fails or times out. Returns null when either GPS or client coords are
+  /// unavailable. This value is written to time_logs.clock_in_distance_km /
+  /// clock_out_distance_km at each clock action.
+  Future<double?> _computeDistanceToClientKm(Shift? shift) async {
+    if (_currentPosition == null) return null;
+    final client = shift?.client ?? _activeClient;
+    final clientLat = client?.latitude;
+    final clientLng = client?.longitude;
+    if (clientLat == null || clientLng == null) return null;
+
+    final origin =
+        LatLng(_currentPosition!.latitude, _currentPosition!.longitude);
+    final destination = LatLng(clientLat, clientLng);
+
+    // Pre-compute straight-line as a deterministic fallback.
+    final straightMeters = _calculateDistance(
+        origin.latitude, origin.longitude, clientLat, clientLng);
+    final straightKm = straightMeters / 1000.0;
+
+    // Primary: Google Routes API.
+    try {
+      final result = await DirectionsService()
+          .getDirections(origin: origin, destination: destination)
+          .timeout(const Duration(seconds: 6));
+      if (result != null) {
+        final routeKm = _parseDistanceString(result.distance);
+        if (routeKm != null) {
+          return double.parse(routeKm.toStringAsFixed(2));
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('⚠️ Routes API failed for clock distance — '
+            'falling back to straight-line: $e');
+      }
+    }
+
+    return double.parse(straightKm.toStringAsFixed(2));
   }
 
   Future<void> _checkActiveClockInStatus() async {
@@ -333,6 +381,7 @@ class _TimeTrackingPageState extends State<TimeTrackingPage> {
   @override
   void dispose() {
     _gpsFallbackTimer?.cancel();
+    _geofenceTimer?.cancel();
     _positionSubscription?.cancel();
     _tasksRealtimeSubscription?.cancel();
     _shiftRealtimeSubscription?.cancel();
@@ -736,6 +785,14 @@ care_plans!care_plans_client_id_fkey(
 
     _initLocationStream(LocationAccuracy.high);
 
+    _geofenceTimer?.cancel();
+    _geofenceTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted) return;
+      if (_currentPosition != null && _isClockedIn) {
+        _checkGeofenceEntry(_currentPosition!);
+      }
+    });
+
     // Cancelable fallback timer. Skip entirely if we already have a fix.
     _gpsFallbackTimer?.cancel();
     _gpsFallbackTimer = Timer(const Duration(seconds: 8), () {
@@ -754,7 +811,7 @@ care_plans!care_plans_client_id_fkey(
 
     final locationSettings = AndroidSettings(
       accuracy: accuracy,
-      distanceFilter: 5,
+      distanceFilter: 0, // fire on interval even when stationary
       intervalDuration: const Duration(seconds: 5),
     );
 
@@ -847,59 +904,16 @@ care_plans!care_plans_client_id_fkey(
   }
 
   Future<void> _checkGeofenceEntry(Position position) async {
+    debugPrint('📍 Geofence check running');
+    debugPrint('ACTIVE CHILD CLIENT = ${_activeChildShift?.client?.fullName}');
+    // NOTE: Auto clock-in has been removed. This method now only handles
+    // geofence-exit detection for auto clock-out and notification timers.
     final matchedShift = _resolveShiftForGeofence(position);
+    debugPrint('MATCHED SHIFT = ${matchedShift?.shiftId}');
 
     if (matchedShift != null) {
-      // Inside a known geofence — reset exit counters
+      // Inside a known geofence — reset exit counters.
       _outsideGeofenceCount = 0;
-
-      // Already clocked in to this specific shift? Just verify.
-      // This is the single source of truth for the race condition guard.
-      String? logIdForMatched;
-      if (matchedShift.isStandalone) {
-        logIdForMatched = _standaloneLogId;
-      } else if (matchedShift.isBlockChild) {
-        logIdForMatched = _childLogId;
-      } else if (matchedShift.isBlock) {
-        logIdForMatched = _parentLogId;
-      }
-
-      final alreadyClockedIn =
-          _isShiftActuallyClockedIn(matchedShift, logIdForMatched);
-      if (alreadyClockedIn) return;
-// Decide whether to auto clock-in
-      bool shouldAutoClockIn = false;
-
-// 🔴 NEW: check from DB (source of truth)
-      final empId = await SessionManager.getEmpId();
-      if (empId == null) return;
-
-      final existingLog = await supabase
-          .from('time_logs')
-          .select('id')
-          .eq('emp_id', empId)
-          .eq('shift_id', matchedShift.shiftId)
-          .filter('clock_out_time', 'is', 'null')
-          .limit(1);
-
-      final hasOpenLog = existingLog.isNotEmpty;
-// Existing check
-      final isMatchedShiftClosed = _isShiftClosed(matchedShift.shiftStatus);
-
-// ✅ FINAL CONDITION
-      if (!isMatchedShiftClosed && !hasOpenLog) {
-        if (matchedShift.isStandalone && !_isClockedIn) {
-          shouldAutoClockIn = true;
-        } else if (matchedShift.isBlockChild &&
-            _isParentClockedIn &&
-            !_isChildClockedIn) {
-          shouldAutoClockIn = true;
-        }
-      }
-
-      if (shouldAutoClockIn) {
-        await _autoClockIn(matchedShift, position);
-      }
       return;
     }
 
@@ -916,25 +930,34 @@ care_plans!care_plans_client_id_fkey(
     final targetLat = clockedInShift?.client?.latitude;
     final targetLng = clockedInShift?.client?.longitude;
 
-    bool confirmedOutside = true;
-    if (targetLat != null && targetLng != null) {
-      final dist = _calculateDistance(
-          position.latitude, position.longitude, targetLat, targetLng);
-      if (dist <= _geofenceRadius + 5) confirmedOutside = false;
+    debugPrint('CLIENT LOCATION: $targetLat, $targetLng');
+    debugPrint('USER LOCATION: ${position.latitude}, ${position.longitude}');
+
+    // If the clocked-in shift has no client coordinates (e.g. a parent/payroll-block
+    // shift), we cannot determine whether the FLW has left a geofence.
+    // Reset the counter and return — never auto clock-out a shift whose client
+    // location is unknown.
+    if (targetLat == null || targetLng == null) {
+      debugPrint(
+          '⚠️ Clocked-in shift has no client coords — skipping geofence exit check');
+      _outsideGeofenceCount = 0;
+      return;
     }
 
-    if (confirmedOutside && targetLat != null) {
+    bool confirmedOutside = true;
+    final dist = _calculateDistance(
+        position.latitude, position.longitude, targetLat, targetLng);
+    debugPrint('DISTANCE FROM CLIENT = $dist m');
+    if (dist <= _geofenceRadius + 5) confirmedOutside = false;
+
+    debugPrint('OUTSIDE COUNT BEFORE = $_outsideGeofenceCount');
+
+    if (confirmedOutside) {
       _outsideGeofenceCount++;
-      if (_outsideGeofenceCount >= 2) {
-        if (_isChildClockedIn) {
-          if (kDebugMode) {
-            debugPrint(
-                '📍 Outside geofence for child visit. Auto clock-out suppressed.');
-          }
-        } else {
-          _showSnackBar('📍 Exited geofence. Auto Clocking Out...');
-          await _autoClockOut(position);
-        }
+      debugPrint('OUTSIDE COUNT AFTER = $_outsideGeofenceCount');
+      if (_outsideGeofenceCount >= 6) {
+        debugPrint('AUTO CLOCK OUT FIRING');
+        await _autoClockOut(position);
       }
     } else {
       _outsideGeofenceCount = 0;
@@ -1136,35 +1159,6 @@ care_plans!care_plans_client_id_fkey(
     );
   }
 
-  Future<void> _autoClockIn(Shift targetShift, Position position) async {
-    _outsideGeofenceCount = 0;
-
-    // Set guard BEFORE first await, atomically with state checks
-    if (_isAutoClockingIn ||
-        _isManualClockingIn ||
-        _isAutoClockingOut ||
-        _isManualClockingOut) {
-      if (kDebugMode) {
-        debugPrint('🚫 AUTO CLOCK IN blocked — another transition in progress');
-      }
-      return;
-    }
-    _isAutoClockingIn = true;
-
-    try {
-      if (!await SessionManager.isLoggedIn()) return;
-
-      if (kDebugMode) {
-        debugPrint(
-            '📋 AUTO CLOCK IN: shift ${targetShift.shiftId} (${targetShift.client?.fullName ?? 'unknown client'})');
-      }
-      _wasAutoClockIn = true;
-      await _manualClockIn(targetShift: targetShift);
-    } finally {
-      _isAutoClockingIn = false;
-    }
-  }
-
   Future<void> _finalizeShiftTasks(int shiftId, int empId) async {
     // After the dedup refactor, _upsertShiftTaskLog already writes shift_tasks
     // on every toggle. This pass only ensures rows exist for tasks that were
@@ -1250,29 +1244,23 @@ care_plans!care_plans_client_id_fkey(
     _outsideGeofenceCount = 0;
     if (!_isClockedIn) return;
 
-    if (_isAutoClockingOut ||
-        _isManualClockingOut ||
-        _isAutoClockingIn ||
-        _isManualClockingIn) {
+    if (_isAutoClockingOut || _isManualClockingOut || _isManualClockingIn) {
       return;
     }
     _isAutoClockingOut = true;
 
     try {
       if (_isChildClockedIn) {
-        if (!_allTasksCompleted) return;
-        await _manualClockOut();
+        await _manualClockOut(targetShift: _activeChildShift);
         return;
       }
       if (_isStandaloneClockedIn) {
-        if (!_allTasksCompleted) return;
-        await _manualClockOut();
+        await _manualClockOut(targetShift: _activeStandaloneShift);
         return;
       }
-      if (_isParentClockedIn) {
-        if (_isChildClockedIn) return;
-        await _manualClockOut();
-      }
+      // NOTE: Parent-only (payroll block) shifts are intentionally NOT auto
+      // clocked out. The parent shift covers the whole workday and has no
+      // single client geofence. Only the FLW can end the payroll day manually.
     } finally {
       _isAutoClockingOut = false;
     }
@@ -1767,8 +1755,7 @@ care_plans!care_plans_client_id_fkey(
   }
 
   /// Whether all tasks are completed (or skipped) for the authoritative shift.
-  /// CRITICAL: when there's any uncertainty about the task list being in sync
-  /// with the active shift, we must BLOCK clock-out (return false), not allow it.
+  /// Still computed for notification/reminder logic, but no longer gates clock-out.
   bool get _allTasksCompleted {
     final authShift = _authoritativeTaskShift;
     if (authShift == null) return true; // No active work → no gate
@@ -1778,7 +1765,7 @@ care_plans!care_plans_client_id_fkey(
     if (_tasks.isNotEmpty && _tasks.first.shiftId != authShift.shiftId) {
       if (kDebugMode) {
         debugPrint(
-            '⚠️ _allTasksCompleted: tasks context mismatch (have ${_tasks.first.shiftId}, need ${authShift.shiftId}). BLOCKING clock-out until refresh.');
+            '⚠️ _allTasksCompleted: tasks context mismatch (have ${_tasks.first.shiftId}, need ${authShift.shiftId}).');
       }
       return false;
     }
@@ -1834,6 +1821,10 @@ care_plans!care_plans_client_id_fkey(
         lng = _currentPosition!.longitude;
       }
 
+      // EXTRA FEATURE: distance from employee → client at moment of clock-in.
+      // Primary: Google Routes API. Fallback: straight-line. null if no GPS / no client coords.
+      final clockInDistanceKm = await _computeDistanceToClientKm(shiftToClock);
+
       final logResponse = await supabase.from('time_logs').insert({
         'emp_id': empId,
         'shift_id': shiftToClock.shiftId,
@@ -1841,6 +1832,7 @@ care_plans!care_plans_client_id_fkey(
         if (lat != null) 'clock_in_latitude': lat,
         if (lng != null) 'clock_in_longitude': lng,
         'clock_in_address': clockInAddress,
+        'clock_in_distance_km': clockInDistanceKm,
         'updated_at': nowUtc.toIso8601String(),
       }).select('id');
 
@@ -1895,10 +1887,7 @@ care_plans!care_plans_client_id_fkey(
     final shiftToClock = targetShift ?? _activeShift;
     if (shiftToClock == null) return;
 
-    if (_isManualClockingOut ||
-        _isManualClockingIn ||
-        _isAutoClockingIn ||
-        _isAutoClockingOut) {
+    if (_isManualClockingOut || _isManualClockingIn) {
       if (kDebugMode) {
         debugPrint(
             '🚫 MANUAL CLOCK OUT blocked — another transition in progress');
@@ -1909,22 +1898,8 @@ care_plans!care_plans_client_id_fkey(
     if (mounted) setState(() {});
 
     try {
-      // For child/standalone, ensure tasks are loaded for THIS shift before checking gate
-      if (shiftToClock.isBlockChild || shiftToClock.isStandalone) {
-        if (_tasks.isEmpty || _tasks.first.shiftId != shiftToClock.shiftId) {
-          if (kDebugMode) {
-            debugPrint(
-                '🔄 Refreshing tasks before clock-out gate check for shift ${shiftToClock.shiftId}');
-          }
-          await _loadTasks();
-        }
-
-        if (!_allTasksCompleted) {
-          _showSnackBar('Please complete all tasks before clocking out.',
-              isError: true);
-          return;
-        }
-      }
+      // CHANGED: clock-out no longer gated on task completion.
+      // Tasks are finalized below in their current state.
 
       if (shiftToClock.isBlock && !shiftToClock.isBlockChild) {
         if (_isChildClockedIn) {
@@ -1971,11 +1946,17 @@ care_plans!care_plans_client_id_fkey(
           } catch (_) {}
         }
 
+        // EXTRA FEATURE: distance from employee → client at moment of clock-out.
+        // Primary: Google Routes API. Fallback: straight-line. null if no GPS / no client coords.
+        final clockOutDistanceKm =
+            await _computeDistanceToClientKm(shiftToClock);
+
         await supabase.from('time_logs').update({
           'clock_out_time': nowUtc.toIso8601String(),
           if (lat != null) 'clock_out_latitude': lat,
           if (lng != null) 'clock_out_longitude': lng,
           'clock_out_address': clockOutAddress,
+          'clock_out_distance_km': clockOutDistanceKm,
           'total_hours': double.parse(totalHours.toStringAsFixed(2)),
           'updated_at': nowUtc.toIso8601String(),
         }).eq('id', currentLogId);
@@ -2008,7 +1989,6 @@ care_plans!care_plans_client_id_fkey(
           _parentLogId = null;
           _parentClockInUtc = null;
         }
-        _wasAutoClockIn = false;
       });
 
       HapticFeedback.mediumImpact();
@@ -2095,7 +2075,8 @@ care_plans!care_plans_client_id_fkey(
         'end_lng': destLng,
         'straight_distance_km': double.parse(straightKm.toStringAsFixed(2)),
         'route_distance_km': routeKm,
-        'estimated_minutes': estimatedMins,
+        'estimated_minutes':
+            estimatedMins != null ? estimatedMins.round() : null,
       });
     } catch (e) {
       debugPrint('❌ Travel logging failed: $e');
@@ -2353,6 +2334,133 @@ care_plans!care_plans_client_id_fkey(
     );
   }
 
+  // Reusable collapsible section header. UI-only: toggles expanded flag.
+  Widget _buildSectionHeader({
+    required IconData? icon,
+    required String title,
+    required bool expanded,
+    required VoidCallback onToggle,
+    String? trailingText,
+  }) {
+    return InkWell(
+      onTap: onToggle,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+        child: Row(
+          children: [
+            Container(
+              width: 4,
+              height: 18,
+              decoration: BoxDecoration(
+                color: const Color(0xFF1A73E8),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(width: 10),
+            if (icon != null) ...[
+              Icon(icon, size: 18, color: const Color(0xFF1A73E8)),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1A1A2E),
+                  letterSpacing: -0.3,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (trailingText != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Text(
+                  trailingText,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+              ),
+            AnimatedRotation(
+              turns: expanded ? 0.5 : 0.0,
+              duration: const Duration(milliseconds: 200),
+              child: const Icon(Icons.keyboard_arrow_down_rounded,
+                  color: Color(0xFF1A73E8), size: 24),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Returns true if this shift crosses midnight — i.e. the end time is
+  /// earlier in the day than the start time (e.g. 23:00 → 03:00).
+  /// This is the correct overnight signal regardless of which calendar day
+  /// the shift's date field belongs to.
+  bool _isOvernightShift(Shift? shift) {
+    if (shift == null) return false;
+    try {
+      final startStr = shift.shiftStartTime;
+      final endStr = shift.shiftEndTime;
+      if (startStr == null || endStr == null) return false;
+
+      // Extract HH:MM minutes-since-midnight from either format:
+      // "HH:MM", "HH:MM:SS", or full ISO "2026-05-31T23:00:00"
+      int? toMinutes(String s) {
+        String t = s.contains('T') ? s.split('T').last : s;
+        t = t.split('+').first.split('-').last; // strip timezone offset
+        final parts = t.split(':');
+        if (parts.length < 2) return null;
+        final h = int.tryParse(parts[0]);
+        final m = int.tryParse(parts[1]);
+        if (h == null || m == null) return null;
+        return h * 60 + m;
+      }
+
+      final startMins = toMinutes(startStr);
+      final endMins = toMinutes(endStr);
+      if (startMins == null || endMins == null) return false;
+
+      // Overnight: end time wraps past midnight (end < start)
+      return endMins < startMins;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Widget _buildOvernightBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFF7B1FA2).withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(6),
+        border:
+            Border.all(color: const Color(0xFF7B1FA2).withValues(alpha: 0.35)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('🌙', style: TextStyle(fontSize: 10)),
+          SizedBox(width: 3),
+          Text(
+            'Overnight',
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF6A1B9A),
+              letterSpacing: 0.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildChildShiftControls(
       Shift shift, bool isSelected, bool isClockedInStatus) {
     final shiftId = shift.shiftId;
@@ -2391,9 +2499,9 @@ care_plans!care_plans_client_id_fkey(
               color: const Color(0xFFE8F5E9),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: Text(
-              _wasAutoClockIn ? '✓ Auto Clocked In' : '✓ Manually Clocked In',
-              style: const TextStyle(
+            child: const Text(
+              '✓ Clocked In',
+              style: TextStyle(
                 color: Color(0xFF2E7D32),
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
@@ -2404,14 +2512,10 @@ care_plans!care_plans_client_id_fkey(
           SizedBox(
             width: 120,
             child: ElevatedButton(
+              // CHANGED: clock-out allowed even with incomplete tasks
               onPressed: (_isManualClockingOut || _isAutoClockingOut)
                   ? null
                   : () async {
-                      if (!_allTasksCompleted) {
-                        _showSnackBar('Complete all tasks before clocking out',
-                            isError: true);
-                        return;
-                      }
                       final confirmed = await showDialog<bool>(
                         context: context,
                         builder: (ctx) => AlertDialog(
@@ -2424,7 +2528,7 @@ care_plans!care_plans_client_id_fkey(
                             Text('Clock Out'),
                           ]),
                           content: Text(
-                              'End visit with ${_activeChildShift?.client?.fullName ?? 'this client'}?'),
+                              'End visit with ${_activeChildShift?.client?.fullName ?? 'this client'}?${_allTasksCompleted ? '' : '\n\nNote: Some tasks are still incomplete.'}'),
                           actions: [
                             TextButton(
                                 onPressed: () => Navigator.pop(ctx, false),
@@ -2443,16 +2547,12 @@ care_plans!care_plans_client_id_fkey(
                         ),
                       );
                       if (confirmed == true) {
-                        _wasAutoClockIn = false;
                         _manualClockOut(targetShift: _activeChildShift);
                       }
                     },
               style: ElevatedButton.styleFrom(
-                backgroundColor: !_allTasksCompleted
-                    ? Colors.grey.shade300
-                    : const Color(0xFFD32F2F),
-                foregroundColor:
-                    !_allTasksCompleted ? Colors.grey.shade600 : Colors.white,
+                backgroundColor: const Color(0xFFD32F2F),
+                foregroundColor: Colors.white,
                 elevation: 0,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2473,19 +2573,18 @@ care_plans!care_plans_client_id_fkey(
     }
 
     if (isSelected && !isActuallyClockedIn && !isClosed) {
-      final insideGeofence = _isInsideGeofenceOf(shift.client ?? _activeClient);
-
-      // Compute live distance for clearer UX when outside
-      String? distanceLabel;
-      if (!insideGeofence && _currentPosition != null) {
+      // Compute live distance for the gate check and info label.
+      double? distanceM;
+      if (_currentPosition != null) {
         final lat = shift.client?.latitude ?? _activeClient?.latitude;
         final lng = shift.client?.longitude ?? _activeClient?.longitude;
         if (lat != null && lng != null) {
-          final d = _calculateDistance(_currentPosition!.latitude,
+          distanceM = _calculateDistance(_currentPosition!.latitude,
               _currentPosition!.longitude, lat, lng);
-          distanceLabel = '${d.toStringAsFixed(0)}m away';
         }
       }
+
+      final insideGeofence = _isInsideGeofenceOf(shift.client ?? _activeClient);
 
       return Column(
         mainAxisSize: MainAxisSize.min,
@@ -2493,14 +2592,21 @@ care_plans!care_plans_client_id_fkey(
           SizedBox(
             width: 120,
             child: ElevatedButton(
-              onPressed: (_isManualClockingIn || _isAutoClockingIn)
+              onPressed: _isManualClockingIn
                   ? null
                   : () async {
-                      if (!insideGeofence) {
-                        _showSnackBar('You are not inside the client geofence',
-                            isError: true);
+                      // 200m hard gate: if GPS is available and the FLW is
+                      // farther than _clockInMaxDistanceM, block clock-in.
+                      if (distanceM != null &&
+                          distanceM > _clockInMaxDistanceM) {
+                        _showSnackBar(
+                          'You must be within ${_clockInMaxDistanceM.toInt()}m of the client to clock in. '
+                          'Currently ${distanceM.toStringAsFixed(0)}m away.',
+                          isError: true,
+                        );
                         return;
                       }
+
                       final confirmed = await showDialog<bool>(
                         context: context,
                         builder: (ctx) => AlertDialog(
@@ -2512,7 +2618,7 @@ care_plans!care_plans_client_id_fkey(
                             Text('Clock In'),
                           ]),
                           content: Text(
-                              'Clock in for visit with ${shift.client?.fullName ?? 'this client'}?'),
+                              'Clock in for visit with ${shift.client?.fullName ?? 'this client'}?${insideGeofence ? '' : '\n\nNote: You are outside the client\'s geofence zone.'}'),
                           actions: [
                             TextButton(
                                 onPressed: () => Navigator.pop(ctx, false),
@@ -2530,16 +2636,12 @@ care_plans!care_plans_client_id_fkey(
                         ),
                       );
                       if (confirmed == true) {
-                        _wasAutoClockIn = false;
                         _manualClockIn(targetShift: shift);
                       }
                     },
               style: ElevatedButton.styleFrom(
-                backgroundColor: insideGeofence
-                    ? const Color(0xFF4CAF50)
-                    : Colors.grey.shade300,
-                foregroundColor:
-                    insideGeofence ? Colors.white : Colors.grey.shade600,
+                backgroundColor: const Color(0xFF4CAF50),
+                foregroundColor: Colors.white,
                 elevation: 0,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2555,14 +2657,20 @@ care_plans!care_plans_client_id_fkey(
               ),
             ),
           ),
-          if (distanceLabel != null)
+          if (distanceM != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                distanceLabel,
+                distanceM <= _geofenceRadius
+                    ? 'Inside zone ✓'
+                    : '${distanceM.toStringAsFixed(0)}m away',
                 style: TextStyle(
                   fontSize: 10,
-                  color: Colors.grey.shade600,
+                  color: distanceM <= _geofenceRadius
+                      ? Colors.green.shade700
+                      : (distanceM > _clockInMaxDistanceM
+                          ? Colors.red.shade600
+                          : Colors.grey.shade600),
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -2749,9 +2857,9 @@ care_plans!care_plans_client_id_fkey(
               ),
             ),
           DraggableScrollableSheet(
-            initialChildSize: _activeParentShift != null ? 0.68 : 0.45,
+            initialChildSize: _activeParentShift != null ? 0.75 : 0.45,
             minChildSize: 0.2,
-            maxChildSize: 0.85,
+            maxChildSize: 0.95,
             builder: (context, scrollController) {
               return Container(
                 decoration: BoxDecoration(
@@ -2882,6 +2990,11 @@ care_plans!care_plans_client_id_fkey(
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
+                                      if (_isOvernightShift(_activeChildShift ??
+                                          _activeStandaloneShift)) ...[
+                                        const SizedBox(height: 4),
+                                        _buildOvernightBadge(),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -2934,8 +3047,7 @@ care_plans!care_plans_client_id_fkey(
                             Center(
                               child: !_isParentClockedIn
                                   ? ElevatedButton.icon(
-                                      onPressed: (_isManualClockingIn ||
-                                              _isAutoClockingIn)
+                                      onPressed: _isManualClockingIn
                                           ? null
                                           : () async {
                                               final confirmed =
@@ -2986,7 +3098,6 @@ care_plans!care_plans_client_id_fkey(
                                                 ),
                                               );
                                               if (confirmed == true) {
-                                                _wasAutoClockIn = false;
                                                 _manualClockIn(
                                                     targetShift:
                                                         _activeParentShift);
@@ -3237,29 +3348,68 @@ care_plans!care_plans_client_id_fkey(
                                                 fontSize: 13,
                                               ),
                                             ),
+                                            if (_isOvernightShift(shift)) ...[
+                                              const SizedBox(height: 4),
+                                              _buildOvernightBadge(),
+                                            ],
                                             const SizedBox(height: 6),
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
                                                       horizontal: 8,
                                                       vertical: 4),
-                                              decoration: BoxDecoration(
-                                                color: isClockedInStatus
-                                                    ? const Color(0xFFC8E6C9)
-                                                    : Colors.grey.shade100,
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
-                                              ),
-                                              child: Text(
-                                                status,
-                                                style: TextStyle(
-                                                  color: isClockedInStatus
-                                                      ? const Color(0xFF2E7D32)
-                                                      : Colors.grey.shade700,
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w600,
+                                                  decoration: BoxDecoration(
+                                                    color: isClockedInStatus
+                                                        ? const Color(
+                                                            0xFFC8E6C9)
+                                                        : Colors.grey.shade100,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            6),
+                                                  ),
+                                                  child: Text(
+                                                    status,
+                                                    style: TextStyle(
+                                                      color: isClockedInStatus
+                                                          ? const Color(
+                                                              0xFF2E7D32)
+                                                          : Colors
+                                                              .grey.shade700,
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
                                                 ),
-                                              ),
+                                                const SizedBox(width: 6),
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 7,
+                                                      vertical: 4),
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        const Color(0xFF1A73E8)
+                                                            .withValues(
+                                                                alpha: 0.08),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            6),
+                                                  ),
+                                                  child: Text(
+                                                    '#${shift.shiftId}',
+                                                    style: const TextStyle(
+                                                      fontSize: 10,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: Color(0xFF1A73E8),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ],
                                         ),
@@ -3286,357 +3436,384 @@ care_plans!care_plans_client_id_fkey(
                             Column(
                               children: [
                                 const Divider(height: 48, thickness: 0.5),
-                                Row(
-                                  children: [
-                                    Container(
-                                      width: 4,
-                                      height: 18,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF1A73E8),
-                                        borderRadius: BorderRadius.circular(2),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    const Expanded(
-                                      child: Text(
-                                        'Shift Tasks',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w700,
-                                          color: Color(0xFF1A1A2E),
-                                          letterSpacing: -0.3,
-                                        ),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    if (!_loadingTasks && _tasks.isNotEmpty)
-                                      Text(
-                                        '${_tasks.where((t) => t.status || t.shiftTaskLogStatus == 'skipped').length}/${_tasks.length} Done',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.grey.shade600,
-                                        ),
-                                      ),
-                                  ],
+                                // Shift Tasks — collapsible
+                                _buildSectionHeader(
+                                  icon: null,
+                                  title: 'Shift Tasks',
+                                  expanded: _shiftTasksExpanded,
+                                  onToggle: () => setState(() =>
+                                      _shiftTasksExpanded =
+                                          !_shiftTasksExpanded),
+                                  trailingText: (!_loadingTasks &&
+                                          _tasks.isNotEmpty)
+                                      ? '${_tasks.where((t) => t.status || t.shiftTaskLogStatus == 'skipped').length}/${_tasks.length} Done'
+                                      : null,
                                 ),
-                                const SizedBox(height: 16),
-                                if (_loadingTasks)
-                                  const Center(
-                                      child: Padding(
-                                    padding: EdgeInsets.all(24),
-                                    child: CircularProgressIndicator(
-                                        color: Color(0xFF1A73E8)),
-                                  ))
-                                else if (_tasks.isEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.all(24),
-                                    width: double.infinity,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(20),
-                                      border: Border.all(
-                                          color: Colors.grey.shade100),
-                                    ),
-                                    child: Column(
-                                      children: [
-                                        Icon(Icons.assignment_turned_in_rounded,
-                                            size: 32,
-                                            color: Colors.grey.shade300),
-                                        const SizedBox(height: 12),
-                                        Text(
-                                          'No tasks assigned for this shift.',
-                                          style: TextStyle(
-                                              color: Colors.grey.shade500,
-                                              fontSize: 14),
-                                          textAlign: TextAlign.center,
-                                        ),
-                                      ],
-                                    ),
-                                  )
-                                else
-                                  Column(
-                                    children:
-                                        List.generate(_tasks.length, (index) {
-                                      final task = _tasks[index];
-                                      final isSkipped =
-                                          task.shiftTaskLogStatus == 'skipped';
-                                      return Container(
-                                        margin:
-                                            const EdgeInsets.only(bottom: 10),
-                                        decoration: BoxDecoration(
-                                          color: Colors.white,
-                                          borderRadius:
-                                              BorderRadius.circular(16),
-                                          border: Border.all(
-                                            color: task.status
-                                                ? const Color(0xFFE8F5E9)
-                                                : isSkipped
-                                                    ? const Color(0xFFFFF3E0)
-                                                    : Colors.grey.shade100,
-                                          ),
-                                        ),
-                                        child: Material(
-                                          color: Colors.transparent,
-                                          child: InkWell(
-                                            onTap: () {
-                                              if (!(_isChildClockedIn ||
-                                                  _isStandaloneClockedIn)) {
-                                                _showSnackBar(
-                                                    'Please clock in to start tasks',
-                                                    isError: true);
-                                                return;
-                                              }
-                                              if (isSkipped) return;
-                                              _toggleTask(task, !task.status);
-                                            },
+                                AnimatedCrossFade(
+                                  duration: const Duration(milliseconds: 200),
+                                  crossFadeState: _shiftTasksExpanded
+                                      ? CrossFadeState.showSecond
+                                      : CrossFadeState.showFirst,
+                                  firstChild: const SizedBox(
+                                      width: double.infinity, height: 0),
+                                  secondChild: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      const SizedBox(height: 12),
+                                      if (_loadingTasks)
+                                        const Center(
+                                            child: Padding(
+                                          padding: EdgeInsets.all(24),
+                                          child: CircularProgressIndicator(
+                                              color: Color(0xFF1A73E8)),
+                                        ))
+                                      else if (_tasks.isEmpty)
+                                        Container(
+                                          padding: const EdgeInsets.all(24),
+                                          width: double.infinity,
+                                          decoration: BoxDecoration(
+                                            color: Colors.white,
                                             borderRadius:
-                                                BorderRadius.circular(16),
-                                            child: Opacity(
-                                              opacity: (_isChildClockedIn ||
-                                                      _isStandaloneClockedIn)
-                                                  ? 1.0
-                                                  : 0.6,
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.fromLTRB(
-                                                        4, 8, 12, 8),
-                                                child: Row(
-                                                  children: [
-                                                    Checkbox(
-                                                      value: task.status,
-                                                      onChanged: (val) {
-                                                        if (!(_isChildClockedIn ||
-                                                            _isStandaloneClockedIn)) {
-                                                          _showSnackBar(
-                                                              'Please clock in to start tasks',
-                                                              isError: true);
-                                                          return;
-                                                        }
-                                                        if (isSkipped) return;
-                                                        _toggleTask(
-                                                            task, val ?? false);
-                                                      },
-                                                      activeColor: const Color(
-                                                          0xFF4CAF50),
-                                                      shape:
-                                                          RoundedRectangleBorder(
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(6),
-                                                      ),
-                                                    ),
-                                                    // AFTER
-                                                    Expanded(
-                                                      child: Column(
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .start,
+                                                BorderRadius.circular(20),
+                                            border: Border.all(
+                                                color: Colors.grey.shade100),
+                                          ),
+                                          child: Column(
+                                            children: [
+                                              Icon(
+                                                  Icons
+                                                      .assignment_turned_in_rounded,
+                                                  size: 32,
+                                                  color: Colors.grey.shade300),
+                                              const SizedBox(height: 12),
+                                              Text(
+                                                'No tasks assigned for this shift.',
+                                                style: TextStyle(
+                                                    color: Colors.grey.shade500,
+                                                    fontSize: 14),
+                                                textAlign: TextAlign.center,
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      else
+                                        Column(
+                                          children: List.generate(_tasks.length,
+                                              (index) {
+                                            final task = _tasks[index];
+                                            final isSkipped =
+                                                task.shiftTaskLogStatus ==
+                                                    'skipped';
+                                            return Container(
+                                              margin: const EdgeInsets.only(
+                                                  bottom: 10),
+                                              decoration: BoxDecoration(
+                                                color: Colors.white,
+                                                borderRadius:
+                                                    BorderRadius.circular(16),
+                                                border: Border.all(
+                                                  color: task.status
+                                                      ? const Color(0xFFE8F5E9)
+                                                      : isSkipped
+                                                          ? const Color(
+                                                              0xFFFFF3E0)
+                                                          : Colors
+                                                              .grey.shade100,
+                                                ),
+                                              ),
+                                              child: Material(
+                                                color: Colors.transparent,
+                                                child: InkWell(
+                                                  onTap: () {
+                                                    if (!(_isChildClockedIn ||
+                                                        _isStandaloneClockedIn)) {
+                                                      _showSnackBar(
+                                                          'Please clock in to start tasks',
+                                                          isError: true);
+                                                      return;
+                                                    }
+                                                    if (isSkipped) return;
+                                                    _toggleTask(
+                                                        task, !task.status);
+                                                  },
+                                                  borderRadius:
+                                                      BorderRadius.circular(16),
+                                                  child: Opacity(
+                                                    opacity: (_isChildClockedIn ||
+                                                            _isStandaloneClockedIn)
+                                                        ? 1.0
+                                                        : 0.6,
+                                                    child: Padding(
+                                                      padding: const EdgeInsets
+                                                          .fromLTRB(
+                                                          4, 8, 12, 8),
+                                                      child: Row(
                                                         children: [
-                                                          Text(
-                                                            task.details ??
-                                                                'Task ${index + 1}',
-                                                            style: TextStyle(
-                                                              decoration: task
-                                                                          .status ||
-                                                                      isSkipped
-                                                                  ? TextDecoration
-                                                                      .lineThrough
-                                                                  : null,
-                                                              fontSize: 14,
-                                                              fontWeight:
-                                                                  FontWeight
-                                                                      .w500,
-                                                              color: isSkipped
-                                                                  ? const Color(
-                                                                      0xFFE65100)
-                                                                  : (task.status
-                                                                      ? Colors
-                                                                          .grey
-                                                                      : const Color(
-                                                                          0xFF1A1A2E)),
+                                                          Checkbox(
+                                                            value: task.status,
+                                                            onChanged: (val) {
+                                                              if (!(_isChildClockedIn ||
+                                                                  _isStandaloneClockedIn)) {
+                                                                _showSnackBar(
+                                                                    'Please clock in to start tasks',
+                                                                    isError:
+                                                                        true);
+                                                                return;
+                                                              }
+                                                              if (isSkipped) {
+                                                                return;
+                                                              }
+                                                              _toggleTask(task,
+                                                                  val ?? false);
+                                                            },
+                                                            activeColor:
+                                                                const Color(
+                                                                    0xFF4CAF50),
+                                                            shape:
+                                                                RoundedRectangleBorder(
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                          6),
                                                             ),
                                                           ),
-                                                          if (task.category !=
-                                                                  null &&
-                                                              task.category!
-                                                                  .isNotEmpty)
-                                                            Text(
-                                                              task.category!,
-                                                              style: TextStyle(
-                                                                fontSize: 11,
-                                                                color: Colors
-                                                                    .grey
-                                                                    .shade500,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w500,
-                                                              ),
+                                                          Expanded(
+                                                            child: Column(
+                                                              crossAxisAlignment:
+                                                                  CrossAxisAlignment
+                                                                      .start,
+                                                              children: [
+                                                                Text(
+                                                                  task.details ??
+                                                                      'Task ${index + 1}',
+                                                                  style:
+                                                                      TextStyle(
+                                                                    decoration: task.status ||
+                                                                            isSkipped
+                                                                        ? TextDecoration
+                                                                            .lineThrough
+                                                                        : null,
+                                                                    fontSize:
+                                                                        14,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .w500,
+                                                                    color: isSkipped
+                                                                        ? const Color(
+                                                                            0xFFE65100)
+                                                                        : (task.status
+                                                                            ? Colors.grey
+                                                                            : const Color(0xFF1A1A2E)),
+                                                                  ),
+                                                                ),
+                                                                if (task.category !=
+                                                                        null &&
+                                                                    task.category!
+                                                                        .isNotEmpty)
+                                                                  Text(
+                                                                    task.category!,
+                                                                    style:
+                                                                        TextStyle(
+                                                                      fontSize:
+                                                                          11,
+                                                                      color: Colors
+                                                                          .grey
+                                                                          .shade500,
+                                                                      fontWeight:
+                                                                          FontWeight
+                                                                              .w500,
+                                                                    ),
+                                                                  ),
+                                                                if (task.instructions !=
+                                                                        null &&
+                                                                    task.instructions!
+                                                                        .isNotEmpty)
+                                                                  Text(
+                                                                    task.instructions!,
+                                                                    style:
+                                                                        TextStyle(
+                                                                      fontSize:
+                                                                          12,
+                                                                      color: Colors
+                                                                          .grey
+                                                                          .shade600,
+                                                                    ),
+                                                                  ),
+                                                              ],
                                                             ),
-                                                          if (task.instructions !=
-                                                                  null &&
-                                                              task.instructions!
-                                                                  .isNotEmpty)
-                                                            Text(
-                                                              task.instructions!,
-                                                              style: TextStyle(
-                                                                fontSize: 12,
-                                                                color: Colors
-                                                                    .grey
-                                                                    .shade600,
-                                                              ),
+                                                          ),
+                                                          if (!isSkipped)
+                                                            TextButton(
+                                                              onPressed: () {
+                                                                if (!(_isChildClockedIn ||
+                                                                    _isStandaloneClockedIn)) {
+                                                                  _showSnackBar(
+                                                                      'Please clock in to start tasks',
+                                                                      isError:
+                                                                          true);
+                                                                  return;
+                                                                }
+                                                                _promptSkipTask(
+                                                                    task);
+                                                              },
+                                                              child: const Text(
+                                                                  'Skip',
+                                                                  style: TextStyle(
+                                                                      color: Color(
+                                                                          0xFFE65100),
+                                                                      fontWeight:
+                                                                          FontWeight
+                                                                              .bold,
+                                                                      fontSize:
+                                                                          13)),
+                                                            )
+                                                          else if (isSkipped)
+                                                            const Padding(
+                                                              padding: EdgeInsets
+                                                                  .only(
+                                                                      right:
+                                                                          8.0),
+                                                              child: Text(
+                                                                  'Skipped',
+                                                                  style: TextStyle(
+                                                                      color: Color(
+                                                                          0xFFE65100),
+                                                                      fontWeight:
+                                                                          FontWeight
+                                                                              .bold,
+                                                                      fontSize:
+                                                                          13)),
                                                             ),
                                                         ],
                                                       ),
                                                     ),
-                                                    if (!isSkipped)
-                                                      TextButton(
-                                                        onPressed: () {
-                                                          if (!(_isChildClockedIn ||
-                                                              _isStandaloneClockedIn)) {
-                                                            _showSnackBar(
-                                                                'Please clock in to start tasks',
-                                                                isError: true);
-                                                            return;
-                                                          }
-                                                          _promptSkipTask(task);
-                                                        },
-                                                        child: const Text(
-                                                            'Skip',
-                                                            style: TextStyle(
-                                                                color: Color(
-                                                                    0xFFE65100),
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .bold,
-                                                                fontSize: 13)),
-                                                      )
-                                                    else if (isSkipped)
-                                                      const Padding(
-                                                        padding:
-                                                            EdgeInsets.only(
-                                                                right: 8.0),
-                                                        child: Text('Skipped',
-                                                            style: TextStyle(
-                                                                color: Color(
-                                                                    0xFFE65100),
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .bold,
-                                                                fontSize: 13)),
-                                                      ),
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const Divider(height: 32, thickness: 0.5),
+                                // Progress Note — collapsible
+                                _buildSectionHeader(
+                                  icon: null,
+                                  title: 'Progress Note',
+                                  expanded: _progressNoteExpanded,
+                                  onToggle: () => setState(() =>
+                                      _progressNoteExpanded =
+                                          !_progressNoteExpanded),
+                                ),
+                                AnimatedCrossFade(
+                                  duration: const Duration(milliseconds: 200),
+                                  crossFadeState: _progressNoteExpanded
+                                      ? CrossFadeState.showSecond
+                                      : CrossFadeState.showFirst,
+                                  firstChild: const SizedBox(
+                                      width: double.infinity, height: 0),
+                                  secondChild: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      const SizedBox(height: 12),
+                                      TextField(
+                                        controller: _progressNoteController,
+                                        maxLines: 4,
+                                        style: const TextStyle(
+                                            fontSize: 14,
+                                            color: Color(0xFF1A1A2E)),
+                                        decoration: InputDecoration(
+                                          hintText:
+                                              'Enter clinical progress note...',
+                                          hintStyle: TextStyle(
+                                              fontSize: 14,
+                                              color: Colors.grey.shade400),
+                                          fillColor: Colors.white,
+                                          filled: true,
+                                          border: OutlineInputBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            borderSide: BorderSide(
+                                                color: Colors.grey.shade200),
+                                          ),
+                                          enabledBorder: OutlineInputBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            borderSide: BorderSide(
+                                                color: Colors.grey.shade200),
+                                          ),
+                                          focusedBorder: OutlineInputBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            borderSide: const BorderSide(
+                                                color: Color(0xFF1A73E8),
+                                                width: 1.5),
+                                          ),
+                                          contentPadding:
+                                              const EdgeInsets.all(14),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      _isSavingNote
+                                          ? Container(
+                                              height: 52,
+                                              decoration: BoxDecoration(
+                                                color: Colors.grey.shade100,
+                                                borderRadius:
+                                                    BorderRadius.circular(16),
+                                              ),
+                                              alignment: Alignment.center,
+                                              child: const SizedBox(
+                                                width: 24,
+                                                height: 24,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                        color:
+                                                            Color(0xFF1A73E8),
+                                                        strokeWidth: 2.5),
+                                              ),
+                                            )
+                                          : InkWell(
+                                              onTap: _saveProgressNote,
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                              child: Container(
+                                                height: 52,
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      const Color(0xFF1A73E8),
+                                                  borderRadius:
+                                                      BorderRadius.circular(16),
+                                                  boxShadow: [
+                                                    BoxShadow(
+                                                      color: const Color(
+                                                              0xFF1A73E8)
+                                                          .withValues(
+                                                              alpha: 0.3),
+                                                      blurRadius: 10,
+                                                      offset:
+                                                          const Offset(0, 4),
+                                                    ),
                                                   ],
+                                                ),
+                                                alignment: Alignment.center,
+                                                child: const Text(
+                                                  'Save Progress Note',
+                                                  style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.bold,
+                                                    letterSpacing: 0.5,
+                                                  ),
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                      );
-                                    }),
-                                  ),
-                                const Divider(height: 32, thickness: 0.5),
-                                Row(
-                                  children: [
-                                    Container(
-                                      width: 4,
-                                      height: 18,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF1A73E8),
-                                        borderRadius: BorderRadius.circular(2),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    const Text(
-                                      'Progress Note',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF1A1A2E),
-                                        letterSpacing: -0.2,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 12),
-                                TextField(
-                                  controller: _progressNoteController,
-                                  maxLines: 4,
-                                  style: const TextStyle(
-                                      fontSize: 14, color: Color(0xFF1A1A2E)),
-                                  decoration: InputDecoration(
-                                    hintText: 'Enter clinical progress note...',
-                                    hintStyle: TextStyle(
-                                        fontSize: 14,
-                                        color: Colors.grey.shade400),
-                                    fillColor: Colors.white,
-                                    filled: true,
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                      borderSide: BorderSide(
-                                          color: Colors.grey.shade200),
-                                    ),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                      borderSide: BorderSide(
-                                          color: Colors.grey.shade200),
-                                    ),
-                                    focusedBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                      borderSide: const BorderSide(
-                                          color: Color(0xFF1A73E8), width: 1.5),
-                                    ),
-                                    contentPadding: const EdgeInsets.all(14),
+                                    ],
                                   ),
                                 ),
-                                const SizedBox(height: 12),
-                                _isSavingNote
-                                    ? Container(
-                                        height: 52,
-                                        decoration: BoxDecoration(
-                                          color: Colors.grey.shade100,
-                                          borderRadius:
-                                              BorderRadius.circular(16),
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: const SizedBox(
-                                          width: 24,
-                                          height: 24,
-                                          child: CircularProgressIndicator(
-                                              color: Color(0xFF1A73E8),
-                                              strokeWidth: 2.5),
-                                        ),
-                                      )
-                                    : InkWell(
-                                        onTap: _saveProgressNote,
-                                        borderRadius: BorderRadius.circular(16),
-                                        child: Container(
-                                          height: 52,
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF1A73E8),
-                                            borderRadius:
-                                                BorderRadius.circular(16),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: const Color(0xFF1A73E8)
-                                                    .withValues(alpha: 0.3),
-                                                blurRadius: 10,
-                                                offset: const Offset(0, 4),
-                                              ),
-                                            ],
-                                          ),
-                                          alignment: Alignment.center,
-                                          child: const Text(
-                                            'Save Progress Note',
-                                            style: TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 16,
-                                              fontWeight: FontWeight.bold,
-                                              letterSpacing: 0.5,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
                                 const SizedBox(height: 20),
                               ],
                             ),
@@ -3677,186 +3854,208 @@ care_plans!care_plans_client_id_fkey(
       ),
       child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 54,
-                  height: 54,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1A73E8).withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Icon(Icons.person_rounded,
-                      color: Color(0xFF1A73E8), size: 30),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        client.fullName,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF1A1A2E),
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.grey.shade100,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              client.serviceType ?? 'Home Care',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.grey.shade700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF1A73E8)
-                                  .withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'ID: ${shift.shiftId}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF1A73E8),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1, thickness: 0.5),
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                _buildDetailRow(
-                  Icons.calendar_today_rounded,
-                  'Schedule',
-                  shift.formattedTimeRange,
-                ),
-                const SizedBox(height: 16),
-                _buildDetailRow(
-                  Icons.location_on_rounded,
-                  'Address',
-                  client.fullAddress,
-                ),
-                if (shift.notes != null &&
-                    shift.notes!.trim().isNotEmpty) ...[
-                  const SizedBox(height: 18),
-
+          // Always-visible header row with collapse toggle
+          InkWell(
+            onTap: () => setState(
+                () => _clientDetailsExpanded = !_clientDetailsExpanded),
+            borderRadius: BorderRadius.circular(24),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
                   Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
+                    width: 54,
+                    height: 54,
                     decoration: BoxDecoration(
-                      color: Colors.amber.shade50,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: Colors.amber.shade200,
-                      ),
+                      color: const Color(0xFF1A73E8).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(16),
                     ),
-                    child: Row(
+                    child: const Icon(Icons.person_rounded,
+                        color: Color(0xFF1A73E8), size: 30),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          Icons.notes_rounded,
-                          color: Colors.amber.shade800,
-                          size: 20,
-                        ),
-
-                        const SizedBox(width: 10),
-
-                        Expanded(
-                          child: Text(
-                            shift.notes!,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Colors.amber.shade900,
-                              fontStyle: FontStyle.italic,
-                              height: 1.4,
-                            ),
+                        Text(
+                          client.fullName,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF1A1A2E),
+                            letterSpacing: -0.5,
                           ),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade100,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                client.serviceType ?? 'Home Care',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.grey.shade700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1A73E8)
+                                    .withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'ID: ${shift.shiftId}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1A73E8),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                ],
-                if (_routeDistance != null || _routeDuration != null) ...[
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      if (_routeDistance != null)
-                        Expanded(
-                          child: _buildMetricTile(
-                            Icons.straighten_rounded,
-                            'Distance',
-                            _routeDistance!,
-                            Colors.blue,
-                          ),
-                        ),
-                      if (_routeDistance != null && _routeDuration != null)
-                        const SizedBox(width: 12),
-                      if (_routeDuration != null)
-                        Expanded(
-                          child: _buildMetricTile(
-                            Icons.access_time_rounded,
-                            'ETA',
-                            _routeDuration!,
-                            Colors.orange,
-                          ),
-                        ),
-                    ],
+                  AnimatedRotation(
+                    turns: _clientDetailsExpanded ? 0.5 : 0.0,
+                    duration: const Duration(milliseconds: 200),
+                    child: const Icon(Icons.keyboard_arrow_down_rounded,
+                        color: Color(0xFF1A73E8), size: 28),
                   ),
                 ],
-              ],
+              ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: ElevatedButton.icon(
-              onPressed: _launchExternalMaps,
-              icon: const Icon(Icons.directions_rounded),
-              label: const Text('Get Directions'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1A73E8),
-                foregroundColor: Colors.white,
-                minimumSize: const Size(double.infinity, 54),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+          // Collapsible body
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 200),
+            crossFadeState: _clientDetailsExpanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: const SizedBox(width: double.infinity, height: 0),
+            secondChild: Column(
+              children: [
+                const Divider(height: 1, thickness: 0.5),
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: [
+                      _buildDetailRow(
+                        Icons.calendar_today_rounded,
+                        'Schedule',
+                        shift.formattedTimeRange,
+                      ),
+                      const SizedBox(height: 16),
+                      _buildDetailRow(
+                        Icons.location_on_rounded,
+                        'Address',
+                        client.fullAddress,
+                      ),
+                      if (shift.notes != null &&
+                          shift.notes!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.shade50,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: Colors.amber.shade200,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.notes_rounded,
+                                color: Colors.amber.shade800,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  shift.notes!,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: Colors.amber.shade900,
+                                    fontStyle: FontStyle.italic,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_routeDistance != null || _routeDuration != null) ...[
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            if (_routeDistance != null)
+                              Expanded(
+                                child: _buildMetricTile(
+                                  Icons.straighten_rounded,
+                                  'Distance',
+                                  _routeDistance!,
+                                  Colors.blue,
+                                ),
+                              ),
+                            if (_routeDistance != null &&
+                                _routeDuration != null)
+                              const SizedBox(width: 12),
+                            if (_routeDuration != null)
+                              Expanded(
+                                child: _buildMetricTile(
+                                  Icons.access_time_rounded,
+                                  'ETA',
+                                  _routeDuration!,
+                                  Colors.orange,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                elevation: 0,
-                textStyle: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.5,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: ElevatedButton.icon(
+                    onPressed: _launchExternalMaps,
+                    icon: const Icon(Icons.directions_rounded),
+                    label: const Text('Get Directions'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1A73E8),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(double.infinity, 54),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      elevation: 0,
+                      textStyle: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ],

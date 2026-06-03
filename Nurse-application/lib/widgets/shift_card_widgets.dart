@@ -84,7 +84,7 @@ class IndividualShiftCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  
+
                   // Client Info Section
                   Row(
                     children: [
@@ -94,8 +94,8 @@ class IndividualShiftCard extends StatelessWidget {
                           color: Colors.grey.shade50,
                           borderRadius: BorderRadius.circular(14),
                         ),
-                        child: Icon(Icons.person_outline_rounded, 
-                          color: Colors.blue.shade700, size: 28),
+                        child: Icon(Icons.person_outline_rounded,
+                            color: Colors.blue.shade700, size: 28),
                       ),
                       const SizedBox(width: 14),
                       Expanded(
@@ -120,11 +120,13 @@ class IndividualShiftCard extends StatelessWidget {
                                 fontSize: 13,
                               ),
                             ),
-                            if (shift.client?.phoneMain != null && shift.client!.phoneMain!.isNotEmpty) ...[
+                            if (shift.client?.phoneMain != null &&
+                                shift.client!.phoneMain!.isNotEmpty) ...[
                               const SizedBox(height: 4),
                               Row(
                                 children: [
-                                  Icon(Icons.phone_rounded, size: 12, color: Colors.grey.shade500),
+                                  Icon(Icons.phone_rounded,
+                                      size: 12, color: Colors.grey.shade500),
                                   const SizedBox(width: 4),
                                   Text(
                                     shift.client!.phoneMain!,
@@ -155,7 +157,10 @@ class IndividualShiftCard extends StatelessWidget {
                             'Date',
                           ),
                         ),
-                        VerticalDivider(width: 1, thickness: 1, color: Colors.grey.shade100),
+                        VerticalDivider(
+                            width: 1,
+                            thickness: 1,
+                            color: Colors.grey.shade100),
                         Expanded(
                           child: _buildInfoItem(
                             Icons.access_time_rounded,
@@ -178,7 +183,8 @@ class IndividualShiftCard extends StatelessWidget {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.notes_rounded, size: 16, color: Colors.amber.shade800),
+                          Icon(Icons.notes_rounded,
+                              size: 16, color: Colors.amber.shade800),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -219,7 +225,7 @@ class IndividualShiftCard extends StatelessWidget {
                             isLoading: isClockingOut,
                           ),
                         ),
-                      if ((!isClockedIn && onClockIn != null) || 
+                      if ((!isClockedIn && onClockIn != null) ||
                           (isClockedIn && onClockOut != null))
                         const SizedBox(width: 12),
                       Expanded(
@@ -240,8 +246,8 @@ class IndividualShiftCard extends StatelessWidget {
                       child: TextButton.icon(
                         onPressed: onViewDetails,
                         icon: const Icon(Icons.info_outline_rounded, size: 18),
-                        label: const Text('View Client Details', 
-                          style: TextStyle(fontWeight: FontWeight.bold)),
+                        label: const Text('View Client Details',
+                            style: TextStyle(fontWeight: FontWeight.bold)),
                         style: TextButton.styleFrom(
                           foregroundColor: Colors.blue.shade700,
                           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -289,7 +295,11 @@ class IndividualShiftCard extends StatelessWidget {
           children: [
             Icon(icon, size: 14, color: const Color(0xFF1A73E8)),
             const SizedBox(width: 6),
-            Text(label, style: TextStyle(color: Colors.grey.shade500, fontSize: 11, fontWeight: FontWeight.bold)),
+            Text(label,
+                style: TextStyle(
+                    color: Colors.grey.shade500,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold)),
           ],
         ),
         const SizedBox(height: 4),
@@ -322,13 +332,15 @@ class IndividualShiftCard extends StatelessWidget {
         color: isSecondary ? Colors.white : color,
         borderRadius: BorderRadius.circular(12),
         border: isSecondary ? Border.all(color: Colors.grey.shade200) : null,
-        boxShadow: isSecondary ? null : [
-          BoxShadow(
-            color: color.withOpacity(0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        boxShadow: isSecondary
+            ? null
+            : [
+                BoxShadow(
+                  color: color.withOpacity(0.3),
+                  blurRadius: 8,
+                  offset: const Offset(0, 4),
+                ),
+              ],
       ),
       child: Material(
         color: Colors.transparent,
@@ -337,11 +349,17 @@ class IndividualShiftCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           child: Center(
             child: isLoading
-                ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: isSecondary ? color : Colors.white))
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: isSecondary ? color : Colors.white))
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(icon, size: 18, color: isSecondary ? color : Colors.white),
+                      Icon(icon,
+                          size: 18, color: isSecondary ? color : Colors.white),
                       const SizedBox(width: 8),
                       Text(
                         label,
@@ -423,8 +441,8 @@ class ShiftStatusBadge extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: TextStyle(
-            color: color, fontSize: 11, fontWeight: FontWeight.w600),
+        style:
+            TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600),
       ),
     );
   }

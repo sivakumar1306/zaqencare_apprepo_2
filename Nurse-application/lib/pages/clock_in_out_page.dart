@@ -9,6 +9,31 @@ import 'package:intl/intl.dart';
 import 'package:geolocator/geolocator.dart';
 import '../services/app_toast_service.dart';
 
+// Detect overnight shifts: end time is earlier than start time (e.g. 23:00 → 03:00)
+bool _isOvernightBlock(Shift shift) {
+  try {
+    final startStr = shift.shiftStartTime;
+    final endStr = shift.shiftEndTime;
+    if (startStr == null || endStr == null) return false;
+    int? toMins(String s) {
+      String t = s.contains('T') ? s.split('T').last : s;
+      t = t.split('+').first.split('-').last;
+      final parts = t.split(':');
+      if (parts.length < 2) return null;
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (h == null || m == null) return null;
+      return h * 60 + m;
+    }
+    final s = toMins(startStr);
+    final e = toMins(endStr);
+    if (s == null || e == null) return false;
+    return e < s;
+  } catch (_) {
+    return false;
+  }
+}
+
 class ClockInOutPage extends StatefulWidget {
   final Employee employee;
 
@@ -106,6 +131,10 @@ client:client_final!fk_shift_client(
           .map((s) => Shift.fromJson(s as Map<String, dynamic>))
           .toList();
 
+      for (final s in allShifts) {
+        debugPrint('📋 shift ${s.shiftId} date=${s.date} start=${s.shiftStartTime}');
+      }
+
       List<Shift> active = [];
       List<Shift> completed = [];
       Map<int, List<Shift>> children = {};
@@ -131,6 +160,17 @@ client:client_final!fk_shift_client(
           active.add(s);
         }
       }
+      active.removeWhere((s) {
+        final d = s.date;
+        if (d == null || d.isEmpty) return false;
+        return d.compareTo(todayStr) < 0;
+      });
+      completed.removeWhere((s) {
+        final d = s.date;
+        if (d == null || d.isEmpty) return false;
+        return d.compareTo(todayStr) < 0;
+      });
+
       active.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
           .compareTo(_parseTimeMinutes(b.shiftStartTime)));
       completed.sort((a, b) => _parseTimeMinutes(a.shiftStartTime)
@@ -479,24 +519,71 @@ client:client_final!fk_shift_client(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(block.department ?? 'Block Assignment',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
-                              color: Color(0xFF1A1A2E),
-                              letterSpacing: -0.2),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(block.department ?? 'Block Assignment',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 16,
+                                    color: Color(0xFF1A1A2E),
+                                    letterSpacing: -0.2),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1A73E8).withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '#${block.shiftId}',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF1A73E8),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                       const SizedBox(height: 4),
                       Text(
                         '${block.formattedTimeRange}${childCount > 0 ? ' • $childCount client${childCount == 1 ? '' : 's'}' : ''}',
-                        style: TextStyle(
-                            color: Colors.grey.shade500,
+                        style: const TextStyle(
+                            color: Color(0xFF6B7280),
                             fontSize: 13,
-                            fontWeight: FontWeight.w400),
+                            fontWeight: FontWeight.w500),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      if (_isOvernightBlock(block)) ...[
+                        const SizedBox(height: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF7B1FA2).withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                                color: const Color(0xFF7B1FA2).withValues(alpha: 0.35)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('🌙', style: TextStyle(fontSize: 10)),
+                              SizedBox(width: 3),
+                              Text('Overnight',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF6A1B9A),
+                                  )),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

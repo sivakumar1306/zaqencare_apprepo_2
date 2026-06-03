@@ -1,5 +1,4 @@
 import 'package:http/http.dart' as http;
-import 'dart:convert';
 
 void main() async {
   const baseUrl = 'https://asbfhxdomvclwsrekdxi.supabase.co/rest/v1';

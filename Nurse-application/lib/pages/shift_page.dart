@@ -26,6 +26,8 @@ class _ShiftPageState extends State<ShiftPage> {
   int? _activeShiftId;
 
   String _selectedDateFilter = 'Today';
+  DateTime? _fromDate;
+  DateTime? _toDate;
 
   @override
   void initState() {
@@ -246,6 +248,14 @@ class _ShiftPageState extends State<ShiftPage> {
     return 9999;
   }
 
+  // ─── Overnight shift detection ────────────────────────────────────────────
+  bool _isOvernightShift(Shift shift) {
+    final startMin = _parseTimeMinutes(shift.shiftStartTime);
+    final endMin = _parseTimeMinutes(shift.shiftEndTime);
+    if (startMin == 9999 || endMin == 9999) return false;
+    return endMin <= startMin; // end wraps past midnight
+  }
+
   void _applyFilters() {
     final todayLocal = _todayCanada();
 
@@ -356,30 +366,53 @@ class _ShiftPageState extends State<ShiftPage> {
         bool matchesDate = false;
 
         if (_selectedDateFilter == 'Today') {
-          final todayStart = DateTime(
-            todayLocal.year,
-            todayLocal.month,
-            todayLocal.day,
-          );
+          final yesterday = todayLocal.subtract(const Duration(days: 1));
+          final todayStart =
+              DateTime(todayLocal.year, todayLocal.month, todayLocal.day);
 
-          final todayEnd = todayStart.add(const Duration(days: 1));
+          final isToday = shiftDate.year == todayLocal.year &&
+              shiftDate.month == todayLocal.month &&
+              shiftDate.day == todayLocal.day;
 
-          matchesDate = start.isBefore(todayEnd) && end.isAfter(todayStart);
+          // Overnight shift that started yesterday but ends sometime today
+          final isOvernightFromYesterday = shiftDate.year == yesterday.year &&
+              shiftDate.month == yesterday.month &&
+              shiftDate.day == yesterday.day &&
+              end.isAfter(todayStart);
+
+          matchesDate = isToday || isOvernightFromYesterday;
         } else if (_selectedDateFilter == 'This Week') {
-          final startOfWeek = todayLocal.subtract(
-            Duration(days: todayLocal.weekday - 1),
-          );
-
+          final startOfWeek =
+              todayLocal.subtract(Duration(days: todayLocal.weekday - 1));
           final endOfWeek = startOfWeek.add(const Duration(days: 7));
-
-          matchesDate = start.isBefore(endOfWeek) && end.isAfter(startOfWeek);
+          matchesDate =
+              !shiftDate.isBefore(startOfWeek) && shiftDate.isBefore(endOfWeek);
         } else if (_selectedDateFilter == 'Completed') {
           matchesDate = (status == 'clocked_out' || status == 'cancelled');
+        } else if (_selectedDateFilter == 'Find Shifts') {
+          if (_fromDate == null || _toDate == null) {
+            matchesDate = false;
+          } else {
+            final from =
+                DateTime(_fromDate!.year, _fromDate!.month, _fromDate!.day);
+            final to = DateTime(_toDate!.year, _toDate!.month, _toDate!.day);
+            final inRange = !shiftDate.isBefore(from) && !shiftDate.isAfter(to);
+
+            // Only scheduled, in-progress, or completed.
+            // Exclude cancelled and deleted.
+            final allowedStatus = status == 'scheduled' ||
+                status == 'clocked_in' ||
+                status == 'clocked_out';
+
+            matchesDate = inRange && allowedStatus;
+          }
         } else {
           matchesDate = true;
         }
 
-        final matchesStatus = status != 'deleted';
+        // Always exclude deleted; for Find Shifts also block cancelled
+        final matchesStatus = status != 'deleted' &&
+            !(_selectedDateFilter == 'Find Shifts' && status == 'cancelled');
 
         if (shift.shiftId == 37667) {
           debugPrint('''
@@ -420,9 +453,315 @@ matchesStatus=$matchesStatus
     });
   }
 
-  void _onDateFilterChanged(String filter) {
+  void _onDateFilterChanged(String filter) async {
+    if (filter == 'Find Shifts') {
+      await _showFindShiftsSheet();
+      return;
+    }
+
     setState(() {
       _selectedDateFilter = filter;
+    });
+    _applyFilters();
+  }
+
+  Future<void> _showFindShiftsSheet() async {
+    DateTime? tempFrom = _fromDate;
+    DateTime? tempTo = _toDate;
+
+    final result = await showModalBottomSheet<Map<String, DateTime>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            void applyPreset(DateTime from, DateTime to) {
+              setSheetState(() {
+                tempFrom = from;
+                tempTo = to;
+              });
+            }
+
+            Future<void> pickDate(bool isFrom) async {
+              final initial = isFrom
+                  ? (tempFrom ?? DateTime.now())
+                  : (tempTo ?? tempFrom ?? DateTime.now());
+              final picked = await showDatePicker(
+                context: context,
+                initialDate: initial,
+                firstDate: DateTime(2020),
+                lastDate: DateTime(2100),
+                builder: (context, child) {
+                  return Theme(
+                    data: Theme.of(context).copyWith(
+                      colorScheme: const ColorScheme.light(
+                        primary: Color(0xFF003D33),
+                        onPrimary: Colors.white,
+                        onSurface: Color(0xFF1A1A2E),
+                      ),
+                    ),
+                    child: child!,
+                  );
+                },
+              );
+              if (picked != null) {
+                setSheetState(() {
+                  if (isFrom) {
+                    tempFrom = picked;
+                    if (tempTo != null && tempTo!.isBefore(picked)) {
+                      tempTo = picked;
+                    }
+                  } else {
+                    tempTo = picked;
+                  }
+                });
+              }
+            }
+
+            final now = DateTime.now();
+            final today = DateTime(now.year, now.month, now.day);
+
+            return Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              padding: EdgeInsets.only(
+                left: 24,
+                right: 24,
+                top: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Find Shifts',
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF1A1A2E),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Select a date range to view your shifts',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Colors.grey.shade600,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildDateField(
+                          label: 'From',
+                          value: tempFrom,
+                          onTap: () => pickDate(true),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _buildDateField(
+                          label: 'To',
+                          value: tempTo,
+                          onTap: () => pickDate(false),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    'Quick select',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey.shade600,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _presetChip(
+                        'Last 7 days',
+                        () => applyPreset(
+                            today.subtract(const Duration(days: 6)), today),
+                      ),
+                      _presetChip(
+                        'Last 30 days',
+                        () => applyPreset(
+                            today.subtract(const Duration(days: 29)), today),
+                      ),
+                      _presetChip(
+                        'This Month',
+                        () => applyPreset(
+                            DateTime(today.year, today.month, 1), today),
+                      ),
+                      _presetChip(
+                        'Last Month',
+                        () {
+                          final firstOfThisMonth =
+                              DateTime(today.year, today.month, 1);
+                          final lastOfLastMonth = firstOfThisMonth
+                              .subtract(const Duration(days: 1));
+                          final firstOfLastMonth = DateTime(
+                              lastOfLastMonth.year, lastOfLastMonth.month, 1);
+                          applyPreset(firstOfLastMonth, lastOfLastMonth);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 54,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF003D33),
+                        foregroundColor: Colors.white,
+                        disabledBackgroundColor: Colors.grey.shade300,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: (tempFrom != null && tempTo != null)
+                          ? () => Navigator.pop(context, {
+                                'from': tempFrom!,
+                                'to': tempTo!,
+                              })
+                          : null,
+                      child: const Text(
+                        'Search Shifts',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (result != null) {
+      setState(() {
+        _selectedDateFilter = 'Find Shifts';
+        _fromDate = result['from'];
+        _toDate = result['to'];
+      });
+      _applyFilters();
+    }
+  }
+
+  Widget _buildDateField({
+    required String label,
+    required DateTime? value,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        decoration: BoxDecoration(
+          color: Colors.grey.shade50,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color:
+                value != null ? const Color(0xFF003D33) : Colors.grey.shade200,
+            width: 1.5,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey.shade600,
+                letterSpacing: 0.5,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(Icons.calendar_today_rounded,
+                    size: 16,
+                    color: value != null
+                        ? const Color(0xFF003D33)
+                        : Colors.grey.shade400),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    value != null
+                        ? DateFormat('MMM d, yyyy').format(value)
+                        : 'Select date',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: value != null
+                          ? const Color(0xFF1A1A2E)
+                          : Colors.grey.shade400,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _presetChip(String label, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF003D33).withOpacity(0.08),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF003D33),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _clearFindShiftsRange() {
+    setState(() {
+      _fromDate = null;
+      _toDate = null;
+      _selectedDateFilter = 'Today';
     });
     _applyFilters();
   }
@@ -476,7 +815,43 @@ matchesStatus=$matchesStatus
                           const SizedBox(width: 10),
                           _buildDateFilterChip('This Week'),
                           const SizedBox(width: 10),
-                          _buildDateFilterChip('All'),
+                          _buildDateFilterChip('Find Shifts'),
+                          if (_selectedDateFilter == 'Find Shifts' &&
+                              _fromDate != null &&
+                              _toDate != null) ...[
+                            const SizedBox(width: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade50,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: Colors.blue.shade200),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${DateFormat('MMM d').format(_fromDate!)} → ${DateFormat('MMM d').format(_toDate!)}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.blue.shade800,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  GestureDetector(
+                                    onTap: _clearFindShiftsRange,
+                                    child: Icon(
+                                      Icons.close_rounded,
+                                      size: 16,
+                                      color: Colors.blue.shade800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -581,6 +956,7 @@ matchesStatus=$matchesStatus
   Widget _buildBlockParentCard(Shift shift) {
     final childCount =
         _allShifts.where((s) => s.parentBlockId == shift.shiftId).length;
+    final isOvernight = _isOvernightShift(shift);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 24),
@@ -623,6 +999,35 @@ matchesStatus=$matchesStatus
                           ),
                         ),
                       ),
+                      if (isOvernight) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.indigo.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('🌙',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.indigo.shade700)),
+                              const SizedBox(width: 4),
+                              Text(
+                                'OVERNIGHT',
+                                style: TextStyle(
+                                  color: Colors.indigo.shade700,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const Spacer(),
                       Text(
                         '#${shift.shiftId}',
@@ -678,8 +1083,10 @@ matchesStatus=$matchesStatus
                     children: [
                       Expanded(
                           flex: 2,
-                          child: _buildMiniInfo(Icons.calendar_today_rounded,
-                              shift.clockFormattedDate, 'Date')),
+                          child: _buildMiniInfo(
+                              Icons.calendar_today_rounded,
+                              shift.clockFormattedDate,
+                              isOvernight ? 'From Date' : 'Date')),
                       const SizedBox(width: 16),
                       Expanded(
                           flex: 3,
@@ -744,7 +1151,6 @@ matchesStatus=$matchesStatus
           ],
         ),
         const SizedBox(height: 4),
-        // AFTER
         Padding(
           padding: const EdgeInsets.only(left: 20),
           child: Text(
